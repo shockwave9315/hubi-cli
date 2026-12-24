@@ -156,6 +156,19 @@ def build(event, env, roles, original=None):
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
+def owned_elsewhere(conversation, path):
+    """Whether another session name already holds this conversation (/resume from Claude's list can pick it)."""
+    for other in path.parent.glob("*.json"):
+        if other.name == path.name:
+            continue
+        try:
+            if json.loads(other.read_text()).get("conversation") == conversation:
+                return True
+        except (OSError, ValueError, AttributeError):
+            continue                                   # a damaged binding resumes nothing
+    return False
+
+
 def rebind(event, env, path, original):
     """Write the conversation this session now shows into Hubi's binding. Never raises."""
     try:
@@ -169,6 +182,8 @@ def rebind(event, env, path, original):
         if (not isinstance(data, dict) or data.get("kind") != "claude" or data.get("repo") != env.get("HUBI6_REPO")
                 or data.get("conversation") == conversation):
             return False
+        if owned_elsewhere(conversation, path):
+            return False                               # two names on one conversation = two agents on it after a restart
         data.update(conversation=conversation, bound=time.time())
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

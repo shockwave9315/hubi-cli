@@ -212,6 +212,14 @@ class Rebind(unittest.TestCase):
             self.assertFalse(role_hook.rebind(event, env, self.file, original), event)
             self.assertEqual(self.saved()["conversation"], self.OLD, event)
 
+    def test_a_conversation_of_another_name_is_not_taken(self):
+        other = self.file.with_name("other.json")
+        other.write_text(json.dumps({"kind": "claude", "repo": self.repo, "instance": "b", "conversation": self.NEW}))
+        self.assertFalse(role_hook.rebind({"source": "resume", "session_id": self.NEW}, self.env, self.file, True))
+        self.assertEqual(self.saved()["conversation"], self.OLD)
+        other.write_text("{zepsute")                   # a damaged file holds nothing
+        self.assertTrue(role_hook.rebind({"source": "resume", "session_id": self.NEW}, self.env, self.file, True))
+
     def test_no_binding_yet_is_left_to_hubi(self):
         self.file.unlink()
         self.assertFalse(role_hook.rebind({"source": "startup", "session_id": self.NEW}, self.env, self.file, True))

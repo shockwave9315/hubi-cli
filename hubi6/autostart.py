@@ -154,21 +154,25 @@ def report_asking(app, started, *, wait=30, sleep=time.sleep, say=print):
     if not started:
         return []
     end = time.monotonic()+wait
-    asking = set()
+    before = None
     while True:
         try:
             workloads = [w for w in app.runtime_snapshot().workloads
                          if w.record.id in set(started) and w.record.kind == "claude"]
-            asking = app.asking(workloads)
+            statuses = app.claude_statuses(workloads)
         except (HubiError, OSError, AttributeError):
             return []
-        if not workloads or asking or time.monotonic() >= end:
+        # Sessions come up at different speeds: go on until every one says what it
+        # does, the same twice (a dialog may open just after the first status).
+        settled = len(statuses) == len(workloads) and statuses == before
+        if settled or time.monotonic() >= end:
             break
+        before = statuses
         sleep(2)
-    for w in workloads:
-        if w.record.id in asking:
-            say(f"czeka na Twój wybór: {w.record.kind} {w.record.repo.path} {w.record.instance} (okno Claude w tej sesji)")
-    return sorted(asking)
+    asking = [w for w in workloads if statuses.get(w.record.id) == "waiting"]
+    for w in asking:
+        say(f"czeka na Twój wybór: {w.record.kind} {w.record.repo.path} {w.record.instance} (okno Claude w tej sesji)")
+    return sorted(w.record.id for w in asking)
 
 
 LOGIN = "/bin/bash"
