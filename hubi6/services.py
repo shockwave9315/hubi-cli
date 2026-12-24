@@ -55,7 +55,13 @@ CODEX_FILE = re.compile(r"rollout-[^/]*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 
 
 def newest_codex_conversation(paths, base, cwd):
-    """Of open file paths, the Codex conversation of this repository written last, or None.
+    """The ID of newest_codex_file, or None."""
+    best = newest_codex_file(paths, base, cwd)
+    return best[1] if best else None
+
+
+def newest_codex_file(paths, base, cwd):
+    """(path, conversation ID): of open files, this repository's Codex conversation written last, or None.
 
     A conversation file starts with its session_meta line: its id must match
     the file name and its cwd the repository. A helper agent's own thread
@@ -82,7 +88,7 @@ def newest_codex_conversation(paths, base, cwd):
             continue
         if best is None or (written, path) > best[:2]:
             best = (written, path, m.group(1))
-    return best[2] if best else None
+    return best[1:] if best else None
 
 
 class App:
@@ -455,7 +461,17 @@ class App:
         return {k for k, status in self.claude_statuses(workloads).items() if status == "waiting"}
 
     def codex_conversation(self, w):
-        """The conversation a running Codex writes to now, or None.
+        """The conversation a running Codex writes to now, or None."""
+        found = self._codex_open(w)
+        return found[1] if found else None
+
+    def codex_file(self, w):
+        """The path of the conversation file a running Codex writes to now, or None."""
+        found = self._codex_open(w)
+        return found[0] if found else None
+
+    def _codex_open(self, w):
+        """(path, ID) of the conversation a running Codex writes to now, or None.
 
         Codex keeps every conversation file of its run open (after /new the
         old one too), so the one written last counts. Only processes of this
@@ -479,7 +495,7 @@ class App:
                         files.add(os.readlink(f"/proc/{pid}/fd/{fd}"))
                     except OSError:
                         pass
-        return newest_codex_conversation(files, os.path.realpath(self.c.home/".codex/sessions"), w.record.repo.path)
+        return newest_codex_file(files, os.path.realpath(self.c.home/".codex/sessions"), w.record.repo.path)
 
     def capture_conversations(self, workloads=None):
         """Re-bind running agent sessions to the conversation each one shows now.

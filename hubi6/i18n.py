@@ -225,6 +225,7 @@ TEMPLATES = (
     ("Claude session name {name} is taken by {path} ({other}); choose another session name",
      "Nazwa sesji Claude {name} jest już zajęta przez {path} (sesja {other}); wybierz inną nazwę sesji"),
     ("Program unavailable: {name}", "Brak programu: {name}"),
+    ("The old guard is running; stop it first: hubi guard stop", "Działa stary strażnik; najpierw go zatrzymaj: hubi guard stop"),
     ("Installed Codex {now} is not the last update {new}; not going back", "Zainstalowany Codex {now} to nie wersja z ostatniej aktualizacji ({new}); nie cofam"),
     ("A Codex update is unfinished; run hubi codex-update now", "Aktualizacja Codexa nie jest dokończona; uruchom: hubi codex-update now"),
     ("npm did not report the newest Codex version: {detail}", "npm nie podał najnowszej wersji Codexa: {detail}"),

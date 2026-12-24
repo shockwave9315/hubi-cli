@@ -324,6 +324,29 @@ class ConversationRuntimeTests(unittest.TestCase):
         self.assertEqual(args[-1], "resume")                 # Codex's list, never the older U3
         self.assertNotIn(U3, args)
 
+    def test_a_codex_stopped_by_a_limit_is_told_to_go_on(self):
+        from hubi6 import codex_resume as cr
+        path, = self.codex_files(U3)
+        r = self.codex_running(path)
+        cr.save(self.app.c, {"since": time.time()-60})
+        ready = {"status": "ok", "five_left": "100", "five_reset": "1", "week_left": "50", "week_reset": "1", "allowed": "true"}
+
+        def tick():
+            return cr.tick(self.app, limits=lambda: ready, tell=self.fail)
+
+        def pane():
+            session = next(w.session for w in self.app.runtime_snapshot().workloads if w.record.id == r.id)
+            return self.app.tmux.command("capture-pane", "-p", "-J", "-t", session.pane).stdout
+        self.assertEqual(tick(), [])                          # it only works
+        with open(path, "a") as f:
+            for payload in ({"type": "task_started", "turn_id": "t1"},
+                            {"type": "task_complete", "turn_id": "t1", "completed_at": int(time.time()),
+                             "error": {"message": "limit", "codex_error_info": "usage_limit_exceeded"}}):
+                f.write(json.dumps({"type": "event_msg", "payload": payload})+"\n")
+        self.assertEqual(tick(), [f"Codex {self.path.name}: wysłano „kontynuuj”"])
+        wait_for(lambda: "Limit Codexa jest już odnowiony" in pane())
+        self.assertEqual(tick(), [])                          # once per stop
+
     def test_codex_follows_the_conversation_it_writes_now(self):
         old, new = self.codex_files(U1, U2)
         os.utime(old, (1000, 1000))

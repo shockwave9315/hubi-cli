@@ -237,6 +237,25 @@ Nie przełączaj w oknie sesji na inną rozmowę z listy `/resume`: Claude może
 wtedy przyjąć nazwę tamtej rozmowy, a hook dalej poda nazwę z Hubi. Inną
 rozmowę otwieraj osobną sesją Hubi, a do swojej wracaj przez `r` w Hubi.
 
+### Codex rusza sam po limicie
+
+`hubi codex-resume on` włącza prostego następcę strażnika. Co minutę Hubi
+sprawdza każdego działającego Codexa, w każdym repo, bez podawania CP. Gdy
+Codex stanął na limicie (sam zapisuje to w pliku rozmowy), Hubi co 5 minut pyta
+o limit, a po odnowieniu raz wysyła „kontynuuj”. Tak samo po błędzie „model at
+capacity”, po 5 minutach.
+
+- Nic nie wysyła, gdy Codex już ruszył, gdy właśnie w nim piszesz i gdy działa
+  stary strażnik.
+- Pomija postoje sprzed włączenia.
+- Po 3 wznowieniach w 2 godziny próbuje najwyżej co 30 minut. O tym i o
+  Codexie, który nie ruszył po wiadomości, mówi przez ntfy, jeśli jest ustawione.
+- Codex nie dostaje ostrzeżenia przed limitem: staje w trakcie tury. Pliki
+  i rozmowa zostają, ale bez commita.
+
+Stan: `hubi codex-resume`, menu i `hubi list`. Stary strażnik (`hubi guard`)
+zostaje do ręcznego użycia; obu naraz nie da się włączyć.
+
 ### Pytanie sesji na telefon (ntfy)
 
 Gdy Claude otworzy okno z pytaniem albo prośbą o zgodę, Hubi wysyła treść na

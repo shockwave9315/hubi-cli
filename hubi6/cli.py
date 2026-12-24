@@ -127,6 +127,11 @@ def parser():
                                    "timer on|off: nocna aktualizacja o 4:00 czasu polskiego")
     c.add_argument("action", nargs="?", default="status", choices=("status", "now", "back", "auto", "timer"))
     c.add_argument("switch", nargs="?", choices=("on", "off"))
+    c = sub.add_parser("codex-resume", help="Codex rusza sam po odnowieniu limitu: stan, włącz/wyłącz",
+                       description="Co minutę Hubi sprawdza, czy któryś działający Codex stanął na limicie (zapisuje to sam Codex). "
+                                   "Gdy limit wróci, wysyła mu raz „kontynuuj”. Nie potrzebuje CP. Zastępuje strażnika.")
+    c.add_argument("action", nargs="?", default="status", choices=("status", "on", "off", "tick"),
+                   help="status (domyślnie); tick = jedno sprawdzenie, uruchamiane przez timer")
     c = sub.add_parser("restore", help="sesje wracają po restarcie hosta: lista, wznowienie teraz, włącz/wyłącz",
                        description="Hubi pamięta sesje, które mają działać (start dopisuje, hubi stop usuwa). "
                                    "Po restarcie hosta usługa hubi6-restore uruchamia każdą z nich w jej rozmowie, "
@@ -230,7 +235,11 @@ def execute(args):
                 state = STATE_PL[w.state]+(" · czeka na Twój wybór" if w.record.id in asking else "")
                 print(f"{w.record.id}  {w.record.kind}/{name_pl(w.record.instance)}  {state}  repo:{HEALTH_PL[w.repo_health]}  "
                       f"klienci:{w.session.attached if w.session else 0}  {display(w.record.repo.path)}")
-            if watch is not None and watch.configured:
+            from .codex_resume import summary as resume_summary
+            resume = resume_summary(app.c)
+            if resume:
+                print("Strażnik: "+resume[1])
+            if watch is not None and watch.configured and (watch.running or not resume):
                 print("Strażnik: "+summary(watch))
             from .codex_update import read_state, summary as update_summary
             line = update_summary(read_state(app.c))
@@ -242,6 +251,8 @@ def execute(args):
         return 0 if s.runtime_health == "OK" and all(w.state != State.UNKNOWN for w in s.workloads) else 1
     if args.command == "codex-update":
         return codex_update(app, args)
+    if args.command == "codex-resume":
+        return codex_resume(app, args)
     if args.command == "start":
         r = app.start(args.type, args.repo, instance_of(args.instance), args.resume)
         print(json.dumps(r.data(), ensure_ascii=True) if args.json else r.id)
@@ -288,6 +299,20 @@ def execute(args):
                           f"{' prywatne' if repo['isPrivate'] else ''}{' fork' if repo['isFork'] else ''}{' archiwum' if repo['isArchived'] else ''}")
                 if result.error:
                     print(pl(result.error), file=sys.stderr)
+    return 0
+
+
+def codex_resume(app, args):
+    from . import codex_resume as cr
+    if args.action == "tick":
+        for line in cr.tick(app):
+            logging.getLogger("hubi6").info("codex-resume: %s", line)
+            print(line)
+        return 0
+    if args.action in ("on", "off"):
+        cr.switch(app, args.action == "on")
+    line = cr.summary(app.c)
+    print("Wznawianie Codexa po limicie: "+(line[1] if line else "wyłączone"))
     return 0
 
 

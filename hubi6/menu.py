@@ -187,6 +187,7 @@ class View:
     home: object = None       # RepoRow of the home workspace, None when disabled/unavailable
     frame: int = 0            # spinner frame, from the menu's own clock
     guard: object = None      # guard.Status, None when the guard cannot be read
+    codex_resume: object = None   # (style, text) from codex_resume.summary, None when switched off
     codex_update: object = None   # (style, text) from codex_update.summary, None when quiet
 
 
@@ -418,6 +419,8 @@ def frame_main(view, ui, width, height, glyphs):
     guard = guard_line(view.guard, width, glyphs)
     if guard is None:
         hints.remove((GUARD_KEY, "strażnik"))
+    if view.codex_resume and not (view.guard is not None and view.guard.running):
+        guard = resume_line(view.codex_resume, width, glyphs, key=guard is not None)
     update = update_line(view.codex_update, width, glyphs)
     if ui.autologin:
         hints.append(("x", "rozłącz"))
@@ -442,6 +445,14 @@ def frame_main(view, ui, width, height, glyphs):
     gap = [[""]] if spare >= 2 else []
     lines = top+gap+[title]+body+gap+([guard] if guard is not None else [])+([update] if update is not None else [])+[section]+repos
     return lines[:max(0, height-len(bottom))]+bottom
+
+
+def resume_line(state, width, glyphs, key):
+    """Codex resuming itself after a limit, in the old guard's place unless that one runs."""
+    style, text = state
+    return [" ", (pad(GUARD_KEY if key else "", 2), "key"), " ", ("STRAŻNIK ", "section"),
+            ((glyphs.ok if style == "ok" else glyphs.bad)+" ", style),
+            (clip(display(text), max(4, width-15)), style if style != "ok" else "")]
 
 
 def update_line(state, width, glyphs):
@@ -858,6 +869,8 @@ class Menu:
             self.view.guard = self.guard.status(remember=True)
         except (HubiError, OSError):
             self.view.guard = None
+        from .codex_resume import summary as resume_summary
+        self.view.codex_resume = resume_summary(self.app.c)
         from .codex_update import read_state, summary as update_summary
         self.view.codex_update = update_summary(read_state(self.app.c))
 
