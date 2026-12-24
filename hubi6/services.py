@@ -95,6 +95,10 @@ class NotReady(Unavailable):
     """The receiver's screen would not take the message as a message."""
 
 
+class Pasted(HubiError):
+    """The text is in the session's input; whether it was submitted is unknown."""
+
+
 class App:
     def __init__(self, config, runner=None):
         self.c = config
@@ -209,15 +213,21 @@ class App:
             # Sessions driven by tools are rarely left or stopped through Hubi:
             # note the conversation here too, so a crash or reboot resumes it.
             self.capture_conversations([w])
+            # Enter in a dialog would choose for the owner.
+            if kind == "claude" and self.asking([w]):
+                raise NotReady("The session's input is not empty or a dialog is open; nothing sent")
             if ready and not ready(*self.tmux.screen(pane)):
                 raise NotReady("The session's input is not empty or a dialog is open; nothing sent")
             self.tmux.paste(pane, text)
             if enter:
                 # Let the agent take the paste in before the key that submits it.
                 time.sleep(self.c.send_enter_delay)
-                if self.tmux.in_mode(pane):
-                    raise HubiError("Message pasted but not submitted: the session was scrolled back")
-                self.tmux.command("send-keys", "-t", pane, "Enter")
+                try:
+                    if self.tmux.in_mode(pane):
+                        raise HubiError("Message pasted but not submitted: the session was scrolled back")
+                    self.tmux.command("send-keys", "-t", pane, "Enter")
+                except HubiError as e:
+                    raise Pasted(str(e)) from e
         return w
 
     def notice(self, text):
@@ -473,6 +483,18 @@ class App:
         """The conversation a running Codex writes to now, or None."""
         found = self._codex_open(w)
         return found[1] if found else None
+
+    def conversation_now(self, w):
+        """The conversation a running agent is in now, None when it cannot be told."""
+        found = self.claude_session(w).get("sessionId") if w.record.kind == "claude" else self.codex_conversation(w)
+        return found if isinstance(found, str) and UUID.fullmatch(found) else None
+
+    def conversation_file(self, w, conversation):
+        """Where the agent keeps that conversation, or None."""
+        if w.record.kind == "codex":
+            return self.codex_file(w)
+        base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or self.c.home/".claude")/"projects"
+        return next((str(p) for p in base.glob("*/"+conversation+".jsonl")), None)
 
     def codex_file(self, w):
         """The path of the conversation file a running Codex writes to now, or None."""

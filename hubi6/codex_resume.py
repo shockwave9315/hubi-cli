@@ -64,8 +64,8 @@ def read_state(c):
     return state if isinstance(state, dict) else {}
 
 
-def last_stop(file):
-    """{turn, kind, at} when the conversation's last turn event is a stop we can undo, else None."""
+def last_turn_event(file):
+    """The conversation's last turn event (its payload), None when its tail has none."""
     try:
         with open(file, "rb") as f:
             size = f.seek(0, os.SEEK_END)
@@ -83,14 +83,39 @@ def last_stop(file):
         payload = event.get("payload") if isinstance(event, dict) and event.get("type") == "event_msg" else None
         if not isinstance(payload, dict) or payload.get("type") not in ("task_started", "task_complete", "turn_aborted"):
             continue
-        error = payload.get("error") if payload["type"] == "task_complete" else None
-        info = error.get("codex_error_info") if isinstance(error, dict) else None
-        kind = REASONS.get(info) if isinstance(info, str) else None
-        turn, at = payload.get("turn_id"), payload.get("completed_at")
-        if not kind or not isinstance(turn, str) or type(at) not in (int, float):
-            return None
-        return {"turn": turn, "kind": kind, "at": at}
+        return payload
     return None
+
+
+def turn_start(file):
+    """Where the turn that runs now begins in the file, or the file's end when none runs."""
+    end = os.stat(file).st_size
+    with open(file, "rb") as f:
+        place = f.seek(max(0, end-TAIL))
+        start = end
+        for line in f:
+            if b'"task_' in line or b'"turn_aborted"' in line:
+                try:
+                    event = json.loads(line)
+                    kind = event["payload"].get("type") if event.get("type") == "event_msg" else None
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    kind = None
+                if kind in ("task_started", "task_complete", "turn_aborted"):
+                    start = place if kind == "task_started" else end
+            place += len(line)
+    return start
+
+
+def last_stop(file):
+    """{turn, kind, at} when the conversation's last turn event is a stop we can undo, else None."""
+    payload = last_turn_event(file) or {}
+    error = payload.get("error") if payload.get("type") == "task_complete" else None
+    info = error.get("codex_error_info") if isinstance(error, dict) else None
+    kind = REASONS.get(info) if isinstance(info, str) else None
+    turn, at = payload.get("turn_id"), payload.get("completed_at")
+    if not kind or not isinstance(turn, str) or type(at) not in (int, float):
+        return None
+    return {"turn": turn, "kind": kind, "at": at}
 
 
 SGR = re.compile(r"\x1b\[([0-9;:]*)m")
@@ -125,7 +150,7 @@ def input_empty(screen, x, y):
     """Whether Codex shows its input field, empty, with the cursor in it (0.178).
 
     The field is a bold "›" at the left edge, then nothing or a dim hint; below it
-    only blank or indented lines. A draft is not dim, a dialog's chosen row
+    only blank or indented lines, or the rule of the frame Codex may draw around it. A draft is not dim, a dialog's chosen row
     ("› 1. …") neither. Anything not recognised counts as not empty."""
     lines = styled(screen)
     row = max((n for n, line in enumerate(lines) if line and line[0][0] == "›"), default=None)
@@ -134,7 +159,7 @@ def input_empty(screen, x, y):
     if any(not ch.isspace() and not dim for ch, _, dim in lines[row][1:]) or not all(
             ch.isspace() for ch, _, _ in lines[row][1:2]):
         return False
-    return all(not line or line[0][0].isspace() for line in lines[row+1:])
+    return all(not line or line[0][0].isspace() or all(ch == "─" for ch, _, _ in line) for line in lines[row+1:])
 
 
 def probe(run=subprocess.run):

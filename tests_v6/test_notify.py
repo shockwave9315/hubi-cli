@@ -150,6 +150,21 @@ class Send(unittest.TestCase):
                     notify.send(notify.load(tmp, tmp), "t", "x")
             self.assertEqual(len(server.got), 2)
 
+    def test_the_push_opens_the_conversation(self):
+        with tempfile.TemporaryDirectory() as tmp, Server() as server:
+            (Path(tmp)/"sessions").mkdir()
+            env, note = {"CLAUDE_CONFIG_DIR": tmp, "HUBI6_PID": "7"}, Path(tmp)/"sessions/7.json"
+            self.assertIsNone(notify.conversation_link(env))
+            for bridge, link in ((None, None), ("session_01Ab", "https://claude.ai/code/session_01Ab"), ("x\r\nHost: zły", None), (5, None)):
+                note.write_text(json.dumps({"bridgeSessionId": bridge}))
+                self.assertEqual(notify.conversation_link(env), link)
+            note.write_text(json.dumps({"bridgeSessionId": "session_01Ab"}))
+            self.assertIsNone(notify.conversation_link(env, copy=True))     # a copy is another conversation
+            self.assertIsNone(notify.conversation_link({}))
+            notify.send(notify.Settings(server.url, "a"), "t", "x", click=notify.conversation_link(env))
+            notify.send(notify.Settings(server.url, "a"), "t", "x")
+            self.assertEqual([got[1].get("Click") for got in server.got], ["https://claude.ai/code/session_01Ab", None])
+
     def test_unreachable(self):
         with Server() as server:
             url = server.url
@@ -241,14 +256,14 @@ class Hook(Case):
         sent = []
         code = notify.hook(["--config", str(self.dir), "--state", str(self.dir)],
                            io.StringIO(event if isinstance(event, str) else json.dumps(event)), env,
-                           deliver=deliver or (lambda s, title, text: sent.append((title, text))), wait=lambda env: wait, copy=lambda env: copy)
+                           deliver=deliver or (lambda s, title, text, click: sent.append((title, text))), wait=lambda env: wait, copy=lambda env: copy)
         self.assertEqual(code, 0)
         return sent
 
     def ask(self, text):
         return {**ASK, "tool_input": {"questions": [{"question": text}]}}
 
-    def broken(self, *args):
+    def broken(self, *args, **more):
         raise notify.NotifyError("sieć")
 
     def test_both_events_of_one_dialog_give_one_push(self):

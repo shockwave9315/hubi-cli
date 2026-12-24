@@ -102,7 +102,7 @@ def clean(text, limit=TEXT_LIMIT):
     return text if len(text) <= limit else text[:limit-1]+"…"
 
 
-def send(settings, title, text, opener=None):
+def send(settings, title, text, opener=None, click=None):
     """Deliver one message; returns only after ntfy confirmed it.
 
     Posted to the topic's own address, not as JSON to the server's root: a proxy
@@ -115,6 +115,8 @@ def send(settings, title, text, opener=None):
     title = base64.b64encode(clean(title, 100).encode()).decode()      # ntfy decodes RFC 2047 in headers
     request = urllib.request.Request(settings.url+settings.topic, data=clean(text).encode(), headers={
         "Content-Type": "text/plain; charset=utf-8", "Title": f"=?UTF-8?B?{title}?=", "Tags": "question", "Priority": "4"})
+    if click:
+        request.add_header("Click", click)
     if settings.token:
         request.add_header("Authorization", "Bearer "+settings.token)
     opener = opener or urllib.request.build_opener(NoRedirect)
@@ -167,6 +169,19 @@ def who(env, copy=False):
     label = f"{'home' if repo == home else Path(repo).name}-{name}"
     label = label if kind == "claude" else f"{kind} {label}"
     return "kopia "+label if copy else label
+
+
+def conversation_link(env, copy=False):
+    """Where the owner can answer this very session from the phone, None without Remote Control.
+
+    Claude notes its bridge in the session file; opening the link needs the owner's own login."""
+    base = Path(env.get("CLAUDE_CONFIG_DIR") or Path.home()/".claude")
+    try:
+        data = json.loads((base/"sessions"/f"{int(env['HUBI6_PID'])}.json").read_text())
+        bridge = data.get("bridgeSessionId")
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+    return f"https://claude.ai/code/{bridge}" if not copy and isinstance(bridge, str) and re.fullmatch(r"session_[A-Za-z0-9]+", bridge) else None
 
 
 def last_key(env, run=subprocess.run):
@@ -274,7 +289,7 @@ def hook(argv, stdin, env, deliver=send, wait=unanswered, copy=is_copy):
             # Keys and status belong to the original's window, they say nothing about a copy.
             if copied or wait(env):
                 label = who(env, copied)
-                deliver_once(opts["--state"], label, kind, text, asked, lambda: deliver(settings, f"{label} pyta", text))
+                deliver_once(opts["--state"], label, kind, text, asked, lambda: deliver(settings, f"{label} pyta", text, click=conversation_link(env, copied)))
     except Exception:  # noqa: BLE001 - see the module text
         pass
     return 0

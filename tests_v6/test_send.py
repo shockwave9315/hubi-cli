@@ -94,6 +94,13 @@ class SendTests(unittest.TestCase):
         self.assertNotIsInstance(error.exception, Unavailable)    # the text did arrive; a retry would duplicate it
         self.assertEqual(self.commands(app), ["load-buffer", "paste-buffer"])
 
+    def test_a_claude_dialog_gets_nothing(self):
+        app = self.app()
+        app.claude_session = lambda w: {"status": "waiting"}
+        with self.assertRaises(Unavailable):
+            app.send("claude", "praca", "primary", "hello")
+        self.assertEqual(self.commands(app), [])
+
     def test_no_enter_only_pastes(self):
         app = self.app()
         app.send("claude", "praca", "primary", "draft", enter=False)
@@ -140,15 +147,17 @@ class SendCommandLineTests(unittest.TestCase):
     def run_cli(self, *argv, stdin="", tty=False, error=None):
         calls = []
 
-        def send(app, kind, repo, instance, text, *, enter=True):
+        def send(app, kind, repo, instance, text, *, enter=True, ready=None):
             calls.append((kind, repo, instance, text, enter))
+            self.ready = ready
             if error:
                 raise error
 
         stream = io.StringIO(stdin)
         stream.isatty = lambda: tty
         out, err = io.StringIO(), io.StringIO()
-        with patch.object(App, "send", send), patch.object(Config, "prepare", side_effect=AssertionError("prepare")), \
+        outside = {k: v for k, v in os.environ.items() if not k.startswith("HUBI6_")}     # not a message from a session
+        with patch.dict(os.environ, outside, clear=True), patch.object(App, "send", send), patch.object(Config, "prepare", side_effect=AssertionError("prepare")), \
                 patch("sys.stdin", stream), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             from hubi6.cli import main
             code = main(list(argv))
@@ -161,6 +170,26 @@ class SendCommandLineTests(unittest.TestCase):
     def test_standard_input_and_no_enter(self):
         code, calls, _ = self.run_cli("send", "codex", "praca", "--no-enter", stdin="raport\nlinia 2\n")
         self.assertEqual((code, calls), (0, [("codex", "praca", "primary", "raport\nlinia 2\n", False)]))
+
+    def test_codex_gets_nothing_into_a_draft_or_a_dialog(self):
+        from hubi6.codex_resume import input_empty
+        self.run_cli("send", "codex", "praca", "-m", "x")
+        self.assertIs(self.ready, input_empty)
+        self.run_cli("send", "codex", "praca", "--no-enter", "-m", "x")
+        self.assertIsNone(self.ready)
+
+    def test_a_request_is_open_unless_the_message_surely_did_not_arrive(self):
+        from hubi6 import codex_reply
+        from hubi6.services import Pasted
+        for error, forgotten in ((None, 0), (Unavailable("No such session; use hubi list"), 1), (Pasted("x"), 0), (HubiError("tmux failed (exit 1)"), 1)):
+            log = []
+            with patch.object(codex_reply, "ask", lambda *a: ("z numerem", {"number": "1"})), \
+                    patch.object(codex_reply, "note", lambda app, r: log.append("note")), \
+                    patch.object(codex_reply, "forget", lambda c, r: log.append("forget")):
+                _, calls, _ = self.run_cli("send", "codex", "praca", "-m", "x", error=error)
+            self.assertEqual((calls[0][3], log), ("z numerem", ["note"]+["forget"]*forgotten), error)
+        with patch.object(codex_reply, "ask", side_effect=AssertionError("ask")):
+            self.assertEqual(self.run_cli("send", "codex", "praca", "--no-reply", "-m", "x")[0], 0)
 
     def test_missing_message_on_a_terminal_is_an_error(self):
         code, calls, err = self.run_cli("send", "claude", "praca", tty=True)

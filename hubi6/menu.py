@@ -9,6 +9,7 @@ terminal. The line-oriented menu in tui.py remains available as a fallback.
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import os
+import re
 import select
 import signal
 import sys
@@ -196,11 +197,19 @@ def places(view):
     return ([view.home] if view.home else [])+view.repos
 
 
+# Claude asks the terminal at its start whether it can show pictures (the kitty
+# protocol: ESC _ G key=value,… ; data ESC \\). tmux takes any such string for a
+# title, and it stays there until the agent sets its own.
+GRAPHICS_QUERY = re.compile(r"G[a-zA-Z]=[^;\s]*(;|\Z)")
+
+
 def describe(kind, command, title, repo):
     """A short, informative activity line, or '' when the title is generic."""
     if kind == "terminal":
         return "" if command in SHELLS else command
     text = title.strip()
+    if GRAPHICS_QUERY.match(text):
+        return ""
     if len(text) > 1 and not text[0].isalnum() and text[1] == " ":
         text = text[2:].strip()
     head, sep, tail = text.rpartition(" | ")
