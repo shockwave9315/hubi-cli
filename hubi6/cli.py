@@ -464,7 +464,7 @@ def notify(app, args):
         if not args.force and not copy and ntfy.owner_present(os.environ):
             print("Nie wysłano: właściciel pisze teraz w tej sesji, zapytaj go tutaj.")
             return 0
-        ntfy.send(settings, f"{ntfy.who(os.environ, copy)} pyta", args.message)
+        ntfy.send(settings, f"{ntfy.who(os.environ, copy)} pyta", args.message, click=ntfy.conversation_link(os.environ, copy))
     except ntfy.NotifyError as e:
         print(f"Hubi: nie wysłano na telefon: {e}", file=sys.stderr)
         return 2

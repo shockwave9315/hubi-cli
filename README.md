@@ -271,6 +271,11 @@ Sesja może też sama wysłać `hubi notify -m "pytanie"`. Sesje Claude dostają
 zasadę przy starcie; Codexowi trzeba o niej napisać. Polecenie nie wysyła, gdy
 pisałeś w tej sesji w ostatnich 25 sekundach.
 
+Gdy sesja ma Remote Control (`/remote-control` albo `[claude] remote_control`),
+dotknięcie powiadomienia otwiera jej rozmowę na claude.ai/code i tam możesz
+odpisać z telefonu, bez terminala. Hubi celowo nie przyjmuje odpowiedzi przez
+sam temat ntfy: kto może do niego pisać, mógłby wydawać polecenia sesjom.
+
 Ustawienia to osobny plik `~/.config/hubi6/ntfy.toml`; bez niego funkcja jest
 wyłączona. Działa w sesjach uruchomionych po jego zapisaniu:
 
@@ -360,7 +365,9 @@ polecenie do odesłania.
 
 - Postój na limicie nie kończy zlecenia, Codex rusza dalej sam. Gdy przerwiesz
   jego pracę, pytający się o tym dowie, a odpowiedź dostanie tylko wtedy, gdy
-  Codex dokończy to zlecenie. Twoja własna rozmowa z Codexem nigdzie nie trafia.
+  Codex dokończy to zlecenie. Twoja własna rozmowa z Codexem nie trafia do
+  pytającego: gdy piszesz w tej samej turze, Hubi oddaje odpowiedź tylko wtedy,
+  gdy Codex podpisał ją numerem zlecenia.
 - Linia trafia tylko do rozmowy, która pytała. Po `/clear` albo w nowej sesji o
   tej samej nazwie Hubi nic nie wpisuje, tylko raz daje Ci znać, gdzie jest plik.
 - Hubi wpisuje ją tylko w puste pole, nigdy w zaczęty tekst ani w okno
