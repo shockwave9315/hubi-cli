@@ -6,13 +6,17 @@ opens a question or permission dialog.
 
 Settings are in ~/.config/hubi6/ntfy.toml (url, topic), a file of its own: an
 older Hubi rejects unknown keys in config.toml, and going back must stay
-possible. An access token, if the server wants one, is the only content of
-~/.config/hubi6/ntfy.token (mode 0600). It is never printed.
+possible. The access token is the only content of ~/.config/hubi6/ntfy.token
+(mode 0600) and is never printed. Without that file nothing is sent, unless
+ntfy.toml says token = "none": the owner's server raises an alarm at every
+unauthorised try. For the same reason a refusal silences every session for an
+hour, or until the owner changes one of the two files.
 
 Standard library only; as a hook it runs with -I, prints nothing and always
 exits 0: a phone out of reach must never hold up or change a session.
 """
 import base64
+import contextlib
 import fcntl
 import json
 import os
@@ -32,6 +36,7 @@ TEXT_LIMIT = 500
 PRESENT_SEC = 25        # hubi notify: typed in this session less than this ago, the owner sees the question
 QUIET_SEC = 60          # a dialog: wait until no key came for this long, then push if it is still open
 HOOK_MAX_SEC = 840      # the hook gives up before Claude's own timeout for it (services: 900)
+REFUSED_SEC = 3600      # after 401, 403 or 404 nobody tries again for this long
 PAIR_SEC = 15           # a question raises PreToolUse and, 6 s later, a permission_prompt (Claude Code 2.1.358)
 SAME_SEC = 60           # the same question from one session this soon is the same matter
 TOPIC = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -42,12 +47,15 @@ class NotifyError(Exception):
 
 
 class Settings:
-    def __init__(self, url, topic, token=""):
+    def __init__(self, url, topic, token="", mark=None, changed=0):
         self.url, self.topic, self.token = url, topic, token
+        self.mark, self.changed = mark, changed     # the note of a refusal; when the owner last changed the settings
 
 
-def load(base):
-    """The settings, None when ntfy is not set up, NotifyError when they are wrong."""
+def load(base, state=None):
+    """The settings, None when ntfy is not set up, NotifyError when they are wrong.
+
+    state: Hubi's state folder, where a refusal is noted for every session."""
     base = Path(base)
     path = base/"ntfy.toml"
     if not path.exists():
@@ -58,11 +66,15 @@ def load(base):
         raise NotifyError(f"nie da się odczytać {path}: {type(e).__name__}") from e
     url, topic = data.get("url"), data.get("topic")
     parts = urllib.parse.urlsplit(url) if isinstance(url, str) else None
-    if (set(data)-{"url", "topic"} or not parts or parts.scheme not in ("https", "http") or not parts.hostname
+    if (set(data)-{"url", "topic", "token"} or data.get("token", "none") != "none" or not parts or parts.scheme not in ("https", "http") or not parts.hostname
             or parts.username or parts.query or not isinstance(topic, str) or not TOPIC.fullmatch(topic)):
-        raise NotifyError(f"{path}: potrzebne są tylko url (https://…) i topic (litery, cyfry, _ i -)")
+        raise NotifyError(f"{path}: potrzebne są url (https://…) i topic (litery, cyfry, _ i -), bez tokenu dodatkowo token = \"none\"")
     token, secret = "", base/"ntfy.token"
+    changed = path.stat().st_mtime
+    if not secret.exists() and "token" not in data:
+        raise NotifyError(f"brak tokenu: wpisz go do {secret} (prawa 0600)")
     if secret.exists():
+        changed = max(changed, secret.stat().st_mtime)
         info = secret.stat()
         if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
             raise NotifyError(f"{secret} musi należeć do Ciebie i mieć prawa 0600")
@@ -76,7 +88,7 @@ def load(base):
             raise NotifyError(f"{secret}: token ma być jedną linią bez spacji")
         if token and parts.scheme != "https":
             raise NotifyError("token wysyłam tylko przez https")
-    return Settings(url.rstrip("/")+"/", topic, token)
+    return Settings(url.rstrip("/")+"/", topic, token, Path(state)/"ntfy-refused" if state else None, changed)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -95,6 +107,11 @@ def send(settings, title, text, opener=None):
 
     Posted to the topic's own address, not as JSON to the server's root: a proxy
     in front of ntfy may let through the topic alone (the owner's does)."""
+    if settings.mark:
+        with contextlib.suppress(OSError):
+            refused = settings.mark.stat().st_mtime
+            if refused > settings.changed and 0 <= time.time()-refused < REFUSED_SEC:
+                raise NotifyError("serwer ntfy niedawno odmówił; kolejna próba najwcześniej godzinę po odmowie albo po zmianie ustawień")
     title = base64.b64encode(clean(title, 100).encode()).decode()      # ntfy decodes RFC 2047 in headers
     request = urllib.request.Request(settings.url+settings.topic, data=clean(text).encode(), headers={
         "Content-Type": "text/plain; charset=utf-8", "Title": f"=?UTF-8?B?{title}?=", "Tags": "question", "Priority": "4"})
@@ -109,6 +126,9 @@ def send(settings, title, text, opener=None):
                404: "nie zna tego tematu albo wymaga tokenu"}.get(e.code)
         if 300 <= e.code < 400:
             why = "przekierowuje na logowanie (Cloudflare Access?)"
+        if settings.mark and e.code in (401, 403, 404):
+            with contextlib.suppress(OSError):
+                settings.mark.touch(mode=0o600)
         raise NotifyError(f"ntfy {why or 'odpowiada błędem'} [{e.code}]") from None
     except (OSError, ValueError) as e:
         reason = getattr(e, "reason", e)
@@ -248,7 +268,7 @@ def hook(argv, stdin, env, deliver=send, wait=unanswered, copy=is_copy):
         opts = dict(zip(argv[::2], argv[1::2]))
         event = json.loads(stdin.read() or "{}")
         kind, text = question(event) if env.get("CLAUDE_CODE_ENTRYPOINT", "cli") == "cli" else ("", "")
-        settings = load(opts["--config"]) if text else None
+        settings = load(opts["--config"], opts["--state"]) if text else None
         if settings:
             copied = copy(env)
             # Keys and status belong to the original's window, they say nothing about a copy.

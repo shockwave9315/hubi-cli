@@ -400,7 +400,7 @@ def guard(app, args):
 def notify(app, args):
     from . import notify as ntfy
     try:
-        settings = ntfy.load(app.c.config_base)
+        settings = ntfy.load(app.c.config_base, app.c.state_base)
         if not settings:
             raise ntfy.NotifyError(f"brak ustawień: zapisz url i topic w {app.c.config_base/'ntfy.toml'}")
         if not args.message.strip():

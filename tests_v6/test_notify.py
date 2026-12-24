@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 
@@ -56,7 +57,7 @@ class Case(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
 
-    def setup_file(self, text='url = "https://ntfy.example"\ntopic = "alarmy"\n'):
+    def setup_file(self, text='url = "https://ntfy.example"\ntopic = "alarmy"\ntoken = "none"\n'):
         (self.dir/"ntfy.toml").write_text(text)
 
 
@@ -75,6 +76,9 @@ class Load(Case):
     def test_token_is_private_and_only_over_https(self):
         self.setup_file()
         secret = self.dir/"ntfy.token"
+        self.setup_file('url = "https://ntfy.example"\ntopic = "alarmy"\n')
+        with self.assertRaisesRegex(notify.NotifyError, "brak tokenu"):       # never an unauthorised try
+            notify.load(self.dir)
         secret.write_text("tk_abc\n")
         secret.chmod(0o644)
         with self.assertRaisesRegex(notify.NotifyError, "0600") as caught:
@@ -113,6 +117,38 @@ class Send(unittest.TestCase):
                                     (200, b"<html>", "brak połączenia"), (200, b"{}", "nie potwierdziło")):
             with Server(status, body) as server, self.assertRaisesRegex(notify.NotifyError, words):
                 notify.send(notify.Settings(server.url, "a", "sekret"), "t", "x")
+
+    def test_a_refusal_silences_everyone_until_the_settings_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for code in (401, 403, 404):
+                with Server(code, b"") as server:
+                    (base/"ntfy.toml").write_text(f'url = "{server.url}"\ntopic = "a"\ntoken = "none"\n')
+                    os.utime(base/"ntfy.toml", (time.time()-10,)*2)
+                    for _ in range(3):
+                        with self.assertRaises(notify.NotifyError):
+                            notify.send(notify.load(base, base), "t", "x")
+                    self.assertEqual(len(server.got), 1, code)
+                    os.utime(base/"ntfy.toml", (time.time()+1,)*2)            # the owner corrected something
+                    with self.assertRaises(notify.NotifyError):
+                        notify.send(notify.load(base, base), "t", "x")
+                    self.assertEqual(len(server.got), 2, code)
+                (base/"ntfy-refused").unlink()
+            with Server() as server:                                          # after an hour, or without a refusal
+                (base/"ntfy.toml").write_text(f'url = "{server.url}"\ntopic = "a"\ntoken = "none"\n')
+                (base/"ntfy-refused").touch()
+                os.utime(base/"ntfy.toml", (time.time()-9000,)*2)
+                os.utime(base/"ntfy-refused", (time.time()-notify.REFUSED_SEC-1,)*2)
+                notify.send(notify.load(base, base), "t", "x")
+                self.assertEqual(len(server.got), 1)
+
+    def test_a_busy_server_is_no_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp, Server(500, b"") as server:
+            (Path(tmp)/"ntfy.toml").write_text(f'url = "{server.url}"\ntopic = "a"\ntoken = "none"\n')
+            for _ in range(2):
+                with self.assertRaises(notify.NotifyError):
+                    notify.send(notify.load(tmp, tmp), "t", "x")
+            self.assertEqual(len(server.got), 2)
 
     def test_unreachable(self):
         with Server() as server:
