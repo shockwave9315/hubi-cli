@@ -64,7 +64,7 @@ class Wanted(unittest.TestCase):
     def test_start_adds_stop_forgets(self):
         a, b = self.add("claude", "master"), self.add("codex", "primary")
         self.assertEqual(set(autostart.load(self.app.c)), {a.key, b.key})
-        autostart.forget(self.app, [a.key])
+        autostart.forget(self.app, [a.key], stopping=lambda: False)
         self.assertEqual(set(autostart.load(self.app.c)), {b.key})
 
     def test_unreadable_list_is_empty_never_an_error(self):
@@ -77,7 +77,7 @@ class Wanted(unittest.TestCase):
         self.add("claude", "master")
         self.add("codex", "primary")
         self.add("terminal", "primary")
-        started, failed = autostart.restore(self.app, pause=0, say=lambda _: None)
+        started, failed = autostart.restore(self.app, pause=0, say=lambda _: None, stopping=lambda: False)
         self.assertEqual((len(started), failed), (3, []))
         self.assertEqual(sorted((k, i, res) for k, _, i, res in self.app.started),
                          [("claude", "master", True), ("codex", "primary", True), ("terminal", "primary", False)])
@@ -86,24 +86,60 @@ class Wanted(unittest.TestCase):
         a = self.add("claude", "master")
         self.add("claude", "1")
         self.app.workloads = [SimpleNamespace(record=a, state=State.ATTACHED)]
-        autostart.restore(self.app, pause=0, say=lambda _: None)
+        autostart.restore(self.app, pause=0, say=lambda _: None, stopping=lambda: False)
         self.assertEqual([i for _, _, i, _ in self.app.started], ["1"])
 
-    def test_an_agent_that_ended_by_itself_does_not_come_back(self):
+    def exited(self, r, status, signal=None):
+        return SimpleNamespace(record=r, state=State.EXITED, session=SimpleNamespace(exit_status=status, exit_signal=signal))
+
+    def test_an_agent_closed_with_exit_does_not_come_back(self):
         a = self.add("claude", "master")
-        self.app.workloads = [SimpleNamespace(record=a, state=State.EXITED)]
-        autostart.restore(self.app, pause=0, say=lambda _: None)
+        t = self.add("terminal", "primary")
+        self.app.workloads = [self.exited(a, 0), self.exited(t, 1)]     # a terminal: any status of its own exit
+        autostart.restore(self.app, pause=0, say=lambda _: None, stopping=lambda: False)
         self.assertEqual(self.app.started, [])
         self.assertEqual(autostart.load(self.app.c), {})
+
+    def test_killed_or_crashed_sessions_stay_and_come_back(self):
+        # Review restore A: systemd's SIGTERM at shutdown must never empty the list.
+        a, b, t = self.add("claude", "a"), self.add("codex", "b"), self.add("terminal", "t")
+        snapshot = SimpleNamespace(workloads=[self.exited(a, None, "TERM"), self.exited(b, 143), self.exited(t, 0, "HUP")])
+        autostart.prune(self.app, snapshot, stopping=lambda: False)
+        self.assertEqual(set(autostart.load(self.app.c)), {a.key, b.key, t.key})
+
+    def test_nothing_is_dropped_while_the_host_shuts_down(self):
+        a = self.add("claude", "a")
+        autostart.prune(self.app, SimpleNamespace(workloads=[self.exited(a, 0)]), stopping=lambda: True)
+        autostart.forget(self.app, [a.key], stopping=lambda: True)         # also stop -> forget (reap_clean_exit)
+        self.assertEqual(set(autostart.load(self.app.c)), {a.key})
+
+    def test_shutdown_is_read_from_system_and_user_manager(self):
+        answers = {("systemctl", "is-system-running"): "running", ("systemctl", "--user", "is-system-running"): "stopping"}
+        run = lambda argv, **kw: SimpleNamespace(stdout=answers[tuple(argv)]+"\n")
+        self.assertTrue(autostart.shutting_down(run))
+        answers[("systemctl", "--user", "is-system-running")] = "degraded"
+        self.assertFalse(autostart.shutting_down(run))
+
+    def test_one_broken_session_never_stops_the_others(self):
+        self.add("claude", "a")
+        self.add("claude", "b")
+        start = self.app.start
+        def flaky(kind, repo, instance, resume=False):
+            if instance == "a":
+                raise OSError(28, "No space left on device")
+            return start(kind, repo, instance, resume)
+        self.app.start = flaky
+        started, failed = autostart.restore(self.app, pause=0, say=lambda _: None, stopping=lambda: False)
+        self.assertEqual((len(started), len(failed)), (1, 1))
 
     def test_missing_repository_is_dropped_failure_is_kept(self):
         self.add("claude", "gone", self.repo.parent/"usuniete")
         bad = self.add("claude", "bad")
         said = []
-        started, failed = autostart.restore(self.app, pause=0, say=said.append)
+        started, failed = autostart.restore(self.app, pause=0, say=said.append, stopping=lambda: False)
         self.app.fail = {"bad"}
         self.app.started.clear()
-        started, failed = autostart.restore(self.app, pause=0, say=said.append)
+        started, failed = autostart.restore(self.app, pause=0, say=said.append, stopping=lambda: False)
         self.assertEqual(failed, [bad.key])
         self.assertEqual(set(autostart.load(self.app.c)), {bad.key})      # tried again at the next restart
         self.assertTrue(any("katalogu już nie ma" in s for s in said))
@@ -111,17 +147,17 @@ class Wanted(unittest.TestCase):
     def test_foreign_entries_are_never_acted_on(self):
         self.app.c.prepare()
         autostart.path(self.app.c).write_text('{"0123456789abcdef0123": {"kind": "terminal", "repo": "%s", "instance": "x"}}' % self.repo)
-        autostart.restore(self.app, pause=0, say=lambda _: None)
+        autostart.restore(self.app, pause=0, say=lambda _: None, stopping=lambda: False)
         self.assertEqual(self.app.started, [])
 
     def test_waits_for_the_runtime_at_boot_then_gives_up(self):
         self.add("claude", "master")
         self.app.down = 2
-        started, _ = autostart.restore(self.app, pause=0, sleep=lambda _: None, say=lambda _: None)
+        started, _ = autostart.restore(self.app, pause=0, sleep=lambda _: None, say=lambda _: None, stopping=lambda: False)
         self.assertEqual(len(started), 1)
         self.app.down = 10**6
         with self.assertRaises(HubiError):
-            autostart.restore(self.app, wait=0, pause=0, sleep=lambda _: None, say=lambda _: None)
+            autostart.restore(self.app, wait=0, pause=0, sleep=lambda _: None, say=lambda _: None, stopping=lambda: False)
 
 
 class Unit(unittest.TestCase):

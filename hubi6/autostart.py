@@ -1,8 +1,12 @@
 """Sessions come back after a host restart.
 
 Hubi keeps the list of sessions that should run (state_base/wanted.json): a
-start adds one, `hubi stop` removes it, and a session whose agent ended by
-itself (EXITED, e.g. /exit) is dropped when Hubi sees it. After a restart a
+start adds one, `hubi stop` removes it, and a session whose agent ended cleanly
+by itself (/exit: an agent with status 0, a terminal with any status, never a
+signal) is dropped when Hubi sees it. A crashed or killed session stays and
+comes back. Nothing is dropped while the host or the user manager is shutting
+down: systemd ends every session then, and an open menu would otherwise empty
+the list just before the restart. After a restart a
 user unit (hubi6-restore.service, after the tmux runtime) starts every listed
 session that is not running, each back in its own conversation (Claude and
 Codex resume; a terminal starts anew).
@@ -66,22 +70,47 @@ def want(app, record):
             _save(app.c, data)
 
 
-def forget(app, keys):
+def shutting_down(run=subprocess.run):
+    """Whether the system or this user's manager is stopping (a restart or shutdown under way)."""
+    for argv in (["systemctl", "is-system-running"], ["systemctl", "--user", "is-system-running"]):
+        try:
+            done = run(argv, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if done.stdout.strip() == "stopping":
+            return True
+    return False
+
+
+def clean_exit(w):
+    """The rule of reap_clean_exit: the owner's own way out, not a crash or a kill."""
+    if w.state != State.EXITED:
+        return False
+    s = w.session
+    if s is None or s.exit_status is None or s.exit_signal:
+        return False
+    return w.record.kind == "terminal" or s.exit_status == 0
+
+
+def forget(app, keys, *, stopping=shutting_down):
+    """Drop sessions from the list; never while the host is shutting down."""
     keys = set(keys)
+    if not keys & set(load(app.c)) or stopping():
+        return
     with _lock(app):
         data = load(app.c)
         if keys & set(data):
             _save(app.c, {k: v for k, v in data.items() if k not in keys})
 
 
-def prune(app, snapshot):
-    """Drop sessions whose agent ended by itself; the owner closed them."""
-    ended = [w.record.key for w in snapshot.workloads if w.state == State.EXITED]
-    if ended and set(ended) & set(load(app.c)):
-        forget(app, ended)
+def prune(app, snapshot, *, stopping=shutting_down):
+    """Drop sessions whose agent ended cleanly by itself; the owner closed them."""
+    ended = [w.record.key for w in snapshot.workloads if clean_exit(w)]
+    if ended:
+        forget(app, ended, stopping=stopping)
 
 
-def restore(app, *, wait=60, pause=1.0, sleep=time.sleep, say=print):
+def restore(app, *, wait=60, pause=1.0, sleep=time.sleep, say=print, stopping=shutting_down):
     """Start every wanted session that is not running. Returns (started, failed)."""
     end = time.monotonic()+wait
     while True:                                  # at boot the tmux runtime may still be starting
@@ -93,7 +122,7 @@ def restore(app, *, wait=60, pause=1.0, sleep=time.sleep, say=print):
             if time.monotonic() >= end:
                 raise
             sleep(2)
-    prune(app, snapshot)
+    prune(app, snapshot, stopping=stopping)
     states = {w.record.key: w.state for w in snapshot.workloads}
     started, failed = [], []
     for key, e in load(app.c).items():
@@ -104,13 +133,13 @@ def restore(app, *, wait=60, pause=1.0, sleep=time.sleep, say=print):
             continue
         if not Path(e["repo"]).is_dir():
             say(f"pomijam {label}: katalogu już nie ma; usunięta z listy")
-            forget(app, [key])
+            forget(app, [key], stopping=stopping)
             continue
         try:
             r = app.start(e["kind"], e["repo"], e["instance"], resume=e["kind"] != "terminal")
             started.append(r.id)
             say(f"wznowiono {label}: {r.id}")
-        except HubiError as err:
+        except Exception as err:  # noqa: BLE001 - one session never stops the others
             failed.append(key)
             say(f"BŁĄD {label}: {err}")
         sleep(pause)
