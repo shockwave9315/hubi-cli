@@ -224,12 +224,17 @@ class Updater:
     # ---- actions
 
     def update(self, *, wait=5):
-        """Install the newest Codex if it is safe now. Returns the saved state."""
+        """Install the newest Codex if it is safe now. Returns the saved state.
+
+        Unfinished business comes first and nothing hides it: a broken install
+        (Codex may not run) is repaired, an interrupted one is finished."""
         state = read_state(self.c)
         state.update(checked=self.now())
         try:
-            if state.get("result") == "installing":
-                return self.resume_interrupted(state, wait)
+            if state.get("installing"):
+                return self.under_lock(state, wait, self.resume_interrupted)
+            if state.get("broken"):
+                return self.under_lock(state, wait, self.repair)
             current = self.installed()
             latest = self.latest()
             state["available"] = latest
@@ -250,26 +255,52 @@ class Updater:
                     return self.save(state, **waiting)
                 # From here on every path ends updated, rolled_back or broken.
                 state = self.save(state, result="installing", detail=f"{current or '?'} → {latest}",
-                                  installing={"from": current, "to": latest, "at": self.now()})
+                                  installing={"action": "update", "from": current, "to": latest, "at": self.now()})
                 return self.finish(state, current, latest, self.try_version(latest))
             finally:
                 lock.__exit__(None, None, None)
         except (HubiError, OSError, subprocess.TimeoutExpired) as e:
+            if state.get("installing") or state.get("broken"):
+                return self.save(state, checked=self.now())   # never hide unfinished business behind "failed"
             return self.save(state, result="failed", detail=failure_text(e))
 
-    def resume_interrupted(self, state, wait):
-        """An install that ended without a result (restart, killed): keep it if it works, else go back."""
+    def under_lock(self, state, wait, action):
+        """Run action(state) with no Codex running and the update lock held; else leave the state as it is."""
+        if self.processes():
+            return self.save(state)
+        try:
+            lock = locked(self.c, exclusive=True, wait=wait)
+            lock.__enter__()
+        except HubiError:                             # a Codex start holds it: next time
+            return self.save(state)
+        try:
+            if self.processes():
+                return self.save(state)
+            return action(state)
+        finally:
+            lock.__exit__(None, None, None)
+
+    def resume_interrupted(self, state):
+        """An install that ended without a result (restart, killed): finish what it was doing."""
         job = state.get("installing") or {}
         old, new = job.get("from"), job.get("to")
-        if self.processes():
-            return self.save(state, detail=f"przerwana instalacja {old or '?'} → {new or '?'} czeka na zamknięcie Codexa")
-        with locked(self.c, exclusive=True, wait=wait):
-            if self.processes():
-                return self.save(state, detail=f"przerwana instalacja {old or '?'} → {new or '?'} czeka na zamknięcie Codexa")
-            failure = self.problem(new) if new else "nie wiadomo, którą wersję instalowano"
-            if failure is None:
-                return self.finish(state, old, new, None)
-            return self.go_back(state, old, new, "instalacja przerwana; "+failure)
+        if job.get("action") == "back":
+            # Going back to `new` (the good version); `old` is already in skipped.
+            return self.return_to(state, new, old, "powrót przerwany")
+        failure = self.problem(new) if new else "nie wiadomo, którą wersję instalowano"
+        if failure is None:
+            return self.finish(state, old, new, None)
+        return self.go_back(state, old, new, "instalacja przerwana; "+failure)
+
+    def repair(self, state):
+        """Codex was left broken: install the version the way back aimed at."""
+        target = state["broken"].get("to")
+        here = target or self.installed()
+        if here and self.problem(here) is None:          # repaired by hand
+            target = here
+            return self.save({k: v for k, v in state.items() if k not in ("broken", "repair")},
+                             result="rolled_back", detail=f"Codex {target} działa znowu (naprawiony ręcznie)")
+        return self.return_to(state, target, state["broken"].get("rejected"), "naprawa po nieudanym powrocie")
 
     def finish(self, state, old, new, failure):
         state = {k: v for k, v in state.items() if k != "installing"}
@@ -281,6 +312,8 @@ class Updater:
     def back(self, *, wait=5):
         """Return to the version before the last update and skip the one that came."""
         state = read_state(self.c)
+        if state.get("installing") or state.get("broken"):
+            raise HubiError("A Codex update is unfinished; run hubi codex-update now")
         last = state.get("last_update") or {}
         old, new = last.get("from"), last.get("to")
         if not old or not new:
@@ -293,25 +326,32 @@ class Updater:
             now = self.installed()
             if now != new:
                 raise HubiError(f"Installed Codex {now or 'none'} is not the last update {new}; not going back")
-            state = self.save(state, result="installing", detail=f"powrót {new} → {old}",
-                              installing={"from": new, "to": old, "at": self.now()})
-            return self.go_back({k: v for k, v in state.items() if k != "installing"}, old, new, "cofnięta ręcznie")
+            return self.go_back(state, old, new, "cofnięta ręcznie")
 
     def go_back(self, state, old, new, why):
-        state = {k: v for k, v in state.items() if k != "installing"}
-        skipped = sorted(set(state.get("skipped", []))|({new} if new else set()))
         if not old:
+            state = {k: v for k, v in state.items() if k != "installing"}
+            skipped = sorted(set(state.get("skipped", []))|({new} if new else set()))
             return self.save(state, result="broken", detail=f"{new or '?'} odrzucona ({why}); poprzednia wersja nieznana",
-                             skipped=skipped, repair=f"npm install -g {PACKAGE}")
-        failure = self.try_version(old)
+                             skipped=skipped, broken={"to": None, "rejected": new}, repair=f"npm install -g {PACKAGE}")
+        return self.return_to(state, old, new, why)
+
+    def return_to(self, state, old, new, why):
+        """Install `old` again, `new` rejected. Saved before npm, so an interruption finishes the return."""
+        skipped = sorted(set(state.get("skipped", []))|({new} if new else set()))
+        state = self.save(state, result="installing", detail=f"powrót {new or '?'} → {old}", skipped=skipped,
+                          installing={"action": "back", "from": new, "to": old, "at": self.now()})
+        failure = self.try_version(old) if old else "poprzednia wersja nieznana"
+        state = {k: v for k, v in state.items() if k not in ("installing", "broken", "repair")}
         if failure is None:
-            return self.save(state, result="rolled_back", detail=f"{new} odrzucona ({why}); wrócił {old}",
-                             skipped=skipped, last_update=None)
-        return self.save(state, result="broken", detail=f"{new} odrzucona ({why}); powrót do {old} nie powiódł się: {failure}",
-                         skipped=skipped, repair=f"npm install -g {PACKAGE}@{old}")
+            return self.save(state, result="rolled_back", detail=f"{new or '?'} odrzucona ({why}); wrócił {old}",
+                             last_update=None)
+        repair = f"npm install -g {PACKAGE}@{old}" if old else f"npm install -g {PACKAGE}"
+        return self.save(state, result="broken", detail=f"{new or '?'} odrzucona ({why}); powrót do {old or '?'} nie powiódł się: {failure}",
+                         broken={"to": old, "rejected": new}, repair=repair)
 
     def save(self, state, **changes):
-        state = {k: v for k, v in state.items() if k != "repair"}
+        state = dict(state)
         state.update(changes)
         write_state(self.c, state)
         return state
@@ -340,7 +380,7 @@ def summary(state, now=None):
     if result == "broken":
         return "bad", f"Codex może NIE DZIAŁAĆ: {detail}. Napraw: {state.get('repair', 'npm install -g '+PACKAGE)}"
     if result == "installing":
-        return "warn", f"aktualizacja {detail} trwa albo została przerwana; dokończy ją następne uruchomienie"
+        return "warn", f"aktualizacja {detail} trwa albo została przerwana; dokończ teraz: hubi codex-update now"
     if result == "rolled_back":
         return "warn", f"{detail}; pominięte: {', '.join(state.get('skipped', []))}"
     if result == "failed":

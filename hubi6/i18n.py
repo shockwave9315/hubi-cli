@@ -226,6 +226,7 @@ TEMPLATES = (
      "Nazwa sesji Claude {name} jest już zajęta przez {path} (sesja {other}); wybierz inną nazwę sesji"),
     ("Program unavailable: {name}", "Brak programu: {name}"),
     ("Installed Codex {now} is not the last update {new}; not going back", "Zainstalowany Codex {now} to nie wersja z ostatniej aktualizacji ({new}); nie cofam"),
+    ("A Codex update is unfinished; run hubi codex-update now", "Aktualizacja Codexa nie jest dokończona; uruchom: hubi codex-update now"),
     ("npm did not report the newest Codex version: {detail}", "npm nie podał najnowszej wersji Codexa: {detail}"),
     ("Cannot read the login shell PATH", "Nie da się odczytać PATH z powłoki logowania"),
     ("Start acknowledgement timed out; workload remains inspectable: {ident}", "Nie doczekano potwierdzenia startu; sesję można obejrzeć: {ident}"),
