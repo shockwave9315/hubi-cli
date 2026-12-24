@@ -39,3 +39,15 @@ icons = true
 # "" hides it. The unit is its transient systemd user service, without .service.
 dir = "~/.cache/praca/codex-watchdog"
 unit = "praca-codex-watchdog"
+
+[claude]
+# Claude Code's session name is "<repo>-<session name>" (e.g. praca-master):
+# other Claude sessions write to it with SendMessage.
+names = true
+# SessionStart hook: rules for talking, the role card
+# ~/.config/hubi6/roles/<repo>/<session name>.md and _DECYZJE.md, after every
+# start, resume, /clear, compaction and fork.
+role_hook = true
+# Remote Control: the session on claude.ai/code and in the Claude app. Its
+# transcript is then kept on Anthropic's servers.
+remote_control = false

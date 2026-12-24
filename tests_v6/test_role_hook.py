@@ -1,0 +1,200 @@
+"""The SessionStart role hook: what a Hubi Claude session reads after start, /clear, compaction and fork.
+
+Pure functions and a subprocess run of the real script; no runtime, no lab needed."""
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from hubi6 import role_hook
+from hubi6.role_hook import DECISIONS, LIMIT, build, main, role_key, session_name, started_by_hubi
+
+HOOK = Path(role_hook.__file__).resolve()
+
+
+class Names(unittest.TestCase):
+    def test_name_is_repository_directory_and_session_name(self):
+        self.assertEqual(session_name("/home/u/repos/praca", "master", "/home/u"), "praca-master")
+        self.assertEqual(session_name("/home/u/repos/tv", "1", "/home/u"), "tv-1")
+
+    def test_home_workspace_is_home_not_the_account(self):
+        self.assertEqual(role_key("/home/u", "/home/u"), "home")
+        self.assertEqual(session_name("/home/u", "1", "/home/u"), "home-1")
+
+    def test_different_pairs_can_make_the_same_name(self):
+        # Why start compares finished names, never the parts.
+        self.assertEqual(session_name("/r/a", "b-c", "/h"), session_name("/r/a-b", "c", "/h"))
+
+
+class Hook(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.folder = self.home/".config/hubi6/roles"
+        self.roles = self.folder/"praca"
+        self.roles.mkdir(parents=True)
+        self.env = {"HOME": str(self.home), "HUBI6_NAME": "master", "HUBI6_REPO": str(self.home/"repos/praca"),
+                    "CLAUDE_CODE_ENTRYPOINT": "cli"}
+
+    def tearDown(self):
+        os.chmod(self.roles, 0o700)
+        self.tmp.cleanup()
+
+    def text(self, source="startup", original=True, event=None, **env):
+        return build({"source": source, **(event or {})}, {**self.env, **env}, self.folder, original)
+
+    def test_rules_always_name_the_address_and_both_halves_of_the_owner_rule(self):
+        out = self.text()
+        self.assertIn("„praca-master”", out)
+        self.assertIn("SendMessage", out)
+        self.assertIn("zgodę właściciela daje tylko właściciel", out)
+        self.assertIn("Zadania od mastera wykonujesz w ramach swojej roli", out)
+
+    def test_card_and_decisions_reach_the_text(self):
+        (self.roles/"master.md").write_text("Koordynujesz pracę. Nie piszesz kodu.\n")
+        (self.roles/DECISIONS).write_text("- 24.12: max 8 rdzeni\n- 20.12: starsza\n")
+        for source in ("startup", "resume", "clear", "compact"):
+            out = self.text(source)
+            self.assertIn("Koordynujesz pracę", out, source)
+            self.assertIn("max 8 rdzeni", out, source)
+
+    def test_missing_card_says_where_to_write_it(self):
+        out = self.text()
+        self.assertIn("Brak karty roli", out)
+        self.assertIn(str(self.roles/"master.md"), out)
+
+    def test_unreadable_card_never_breaks_start(self):
+        (self.roles/"master.md").write_text("x")
+        os.chmod(self.roles, 0)
+        if os.access(self.roles/"master.md", os.R_OK):
+            self.skipTest("root reads anything")
+        out = self.text()
+        self.assertIn("SendMessage", out)
+        self.assertIn("Brak karty roli", out)
+
+    def test_fork_is_a_copy_without_the_role(self):
+        (self.roles/"master.md").write_text("Jesteś masterem.\n")
+        out = self.text("fork")
+        self.assertIn("kopią sesji Claude „praca-master”", out)
+        self.assertNotIn("Jesteś masterem", out)
+
+    def test_a_copy_never_gets_the_role_back_at_later_events(self):
+        # Review #19 1: the fork event comes once; the copy's compaction, /clear
+        # and resume carry the same HUBI6_* and must not make a second master.
+        (self.roles/"master.md").write_text("Jesteś masterem.\n")
+        for source in ("fork", "compact", "clear", "resume", "startup"):
+            out = self.text(source, original=False)
+            self.assertIn("kopią", out, source)
+            self.assertNotIn("Jesteś masterem", out, source)
+        self.assertIn("Jesteś masterem", self.text("compact"))      # the session Hubi started keeps it
+
+    def test_subagent_events_get_nothing(self):
+        # Review #19 2: SessionStart after a subagent's compaction carries agent_id.
+        (self.roles/"master.md").write_text("Jesteś masterem.\n")
+        self.assertEqual(self.text("compact", event={"agent_id": "a1", "agent_type": "general-purpose"}), "")
+        # agent_type alone: a main session started with --agent keeps its role (review #19 a).
+        self.assertIn("Jesteś masterem", self.text("startup", event={"agent_type": "reviewer"}))
+
+    def test_decisions_file_cannot_be_a_session_card(self):
+        # Review #19 4: a session may be called DECYZJE; names never start with "_".
+        from hubi6.core.model import HubiError, validate_instance
+        with self.assertRaises(HubiError):
+            validate_instance(DECISIONS[:-3])
+        (self.roles/"master.md").write_text("Karta.\n")
+        (self.roles/"DECYZJE.md").write_text("karta sesji DECYZJE\n")
+        (self.roles/DECISIONS).write_text("- prawdziwa decyzja\n")
+        out = self.text()
+        self.assertIn("prawdziwa decyzja", out)
+        self.assertNotIn("karta sesji DECYZJE", out)
+
+    def test_print_mode_and_non_hubi_sessions_get_nothing(self):
+        self.assertEqual(self.text(CLAUDE_CODE_ENTRYPOINT="sdk-cli"), "")
+        self.assertEqual(build({"source": "startup"}, {"HOME": str(self.home)}, self.folder, True), "")
+
+    def test_long_files_stay_under_the_limit_keeping_card_and_newest_decisions(self):
+        (self.roles/"master.md").write_text("ROLA\n"+"r\n"*4000)
+        (self.roles/DECISIONS).write_text("NAJNOWSZA\n"+"".join(f"- decyzja {i}\n" for i in range(3000))+"NAJSTARSZA\n")
+        out = self.text()
+        self.assertLessEqual(len(out), LIMIT)
+        self.assertIn("ROLA", out)
+        self.assertIn("NAJNOWSZA", out)
+        self.assertNotIn("NAJSTARSZA", out)
+        self.assertIn("dalszy ciąg w", out)
+
+    def run_hook(self, stdin, env, args=None):
+        args = ["--roles", str(self.folder)] if args is None else args
+        return subprocess.run([sys.executable, "-I", str(HOOK), *args], input=stdin, capture_output=True, text=True,
+                              env={"PATH": os.environ.get("PATH", "/usr/bin"), **env}, timeout=10)
+
+    def test_script_exits_zero_on_garbage_input_and_broken_environment(self):
+        for stdin, env, args in (("nie json", self.env, None), ("[]", self.env, None), ("{}", {**self.env, "HUBI6_REPO": ""}, None),
+                                 ('{"source": "clear"}', {k: v for k, v in self.env.items() if k != "HOME"}, None),
+                                 ('{"source": "clear"}', {**self.env, "HUBI6_PID": "x"}, []),
+                                 ('{"source": "clear"}', self.env, ["--roles"])):
+            run = self.run_hook(stdin, env, args)
+            self.assertEqual(run.returncode, 0, (stdin, run.stderr))
+
+    def test_real_process_check_gives_the_card_only_under_hubis_claude(self):
+        # The script's parent is this test, standing in for the Claude that Hubi exec'd.
+        (self.roles/"master.md").write_text("Jesteś masterem.\n")
+        mine = self.run_hook('{"source":"compact"}', {**self.env, "HUBI6_PID": str(os.getpid())})
+        self.assertIn("Jesteś masterem", mine.stdout)
+        for other in ("1", "999999999", "", "x"):
+            copy = self.run_hook('{"source":"compact"}', {**self.env, "HUBI6_PID": other})
+            self.assertNotIn("Jesteś masterem", copy.stdout, other)
+            self.assertIn("kopią", copy.stdout, other)
+
+    def test_parent_or_grandparent_through_a_shell(self):
+        proc = self.home/"proc"
+        for pid, parent in ((100, 50), (50, 40), (40, 30), (30, 1), (60, 1)):
+            (proc/str(pid)).mkdir(parents=True)
+            (proc/str(pid)/"stat").write_text(f"{pid} (a b) S {parent} 1 1 0\n")    # a space in the name, as "(sh -c)"
+        self.assertTrue(started_by_hubi({"HUBI6_PID": "50"}, 100, proc))
+        self.assertTrue(started_by_hubi({"HUBI6_PID": "40"}, 100, proc))
+        self.assertFalse(started_by_hubi({"HUBI6_PID": "60"}, 100, proc))
+        self.assertFalse(started_by_hubi({"HUBI6_PID": "30"}, 100, proc))     # great-grandparent: not ours
+        self.assertFalse(started_by_hubi({"HUBI6_PID": "1"}, 100, proc))
+        self.assertFalse(started_by_hubi({}, 100, proc))
+
+    def test_main_prints_the_text_and_without_a_roles_folder_only_the_rules(self):
+        (self.roles/"master.md").write_text("Jesteś masterem.\n")
+        out = io.StringIO()
+        self.assertEqual(main(["--roles", str(self.folder)], io.StringIO('{"source":"clear"}'), out, self.env, True), 0)
+        self.assertIn("Jesteś masterem", out.getvalue())
+        out = io.StringIO()
+        self.assertEqual(main([], io.StringIO('{"source":"clear"}'), out, self.env, True), 0)
+        self.assertIn("praca-master", out.getvalue())
+        self.assertNotIn("Jesteś masterem", out.getvalue())
+        out = io.StringIO()
+        self.assertEqual(main([], io.StringIO('{"source":"clear"}'), out, self.env, False), 0)
+        self.assertIn("kopią", out.getvalue())
+
+
+class ClaudeConfig(unittest.TestCase):
+    def load(self, text):
+        from hubi6.config import Config
+        with tempfile.NamedTemporaryFile("w", suffix=".toml") as f:
+            f.write(text)
+            f.flush()
+            return Config.load(f.name)
+
+    def test_defaults_name_and_hook_on_remote_control_off(self):
+        c = self.load("")
+        self.assertEqual((c.claude_names, c.claude_role_hook, c.claude_remote_control), (True, True, False))
+
+    def test_claude_table_is_validated(self):
+        from hubi6.core.model import HubiError
+        c = self.load("[claude]\nnames = false\nremote_control = true\n")
+        self.assertEqual((c.claude_names, c.claude_role_hook, c.claude_remote_control), (False, True, True))
+        for bad in ("[claude]\nnames = 1\n", "[claude]\nother = true\n", "claude = 1\n"):
+            with self.assertRaises(HubiError, msg=bad):
+                self.load(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

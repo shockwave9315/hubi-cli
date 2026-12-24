@@ -56,6 +56,11 @@ class Config:
     # steer. None hides it. The unit is a transient systemd user service.
     guard_dir: Path | None = None
     guard_unit: str = "praca-codex-watchdog"
+    # Claude sessions: their Hubi name as Claude Code's session name (the address
+    # SendMessage uses), the SessionStart role hook, and Remote Control.
+    claude_names: bool = True
+    claude_role_hook: bool = True
+    claude_remote_control: bool = False
 
     @classmethod
     def load(cls, path: str | None = None):
@@ -72,13 +77,13 @@ class Config:
                 data = tomllib.loads(source.read_text())
             except (OSError, ValueError) as e:
                 raise HubiError(f"Invalid config: {source}: {e}") from e
-        if not isinstance(data, dict) or set(data)-{"repos_root", "agents", "github", "stop", "lock_timeout", "ui", "home_workspace", "guard"}:
+        if not isinstance(data, dict) or set(data)-{"repos_root", "agents", "github", "stop", "lock_timeout", "ui", "home_workspace", "guard", "claude"}:
             raise HubiError("Unknown configuration keys")
         if "repos_root" in data and not isinstance(data["repos_root"], str):
             raise HubiError("repos_root must be a path string")
         if not isinstance(data.get("home_workspace", ""), str):
             raise HubiError("home_workspace must be a path string")
-        for section in ("agents", "github", "stop", "ui", "guard"):
+        for section in ("agents", "github", "stop", "ui", "guard", "claude"):
             if not isinstance(data.get(section, {}), dict):
                 raise HubiError(f"{section} must be a TOML table")
         uid = os.getuid()
@@ -135,13 +140,20 @@ class Config:
         guard_dir = Path(guard_dir).expanduser() if guard_dir else None   # "" hides the guard
         if guard_dir is not None and not guard_dir.is_absolute():
             raise HubiError("Invalid guard configuration")
+        claude = data.get("claude", {})
+        if set(claude)-{"names", "role_hook", "remote_control"}:
+            raise HubiError("Unknown claude configuration keys")
+        if any(type(claude.get(k, True)) is not bool for k in ("names", "role_hook", "remote_control")):
+            raise HubiError("Invalid claude configuration")
         return cls(home, repos, runtime_base, state, cache, config_base, socket, service, rid,
                    defaults, owner, ttl, lock_timeout=positive_number(data.get("lock_timeout", 3), "lock_timeout"),
                    home_workspace=home_workspace(data.get("home_workspace"), home, repos),
                    clone_timeout=positive_number(github.get("clone_timeout", 300), "github.clone_timeout"),
                    ui_refresh=positive_number(ui.get("refresh", 2), "ui.refresh"),
                    ui_color=ui.get("color", True), ui_icons=ui.get("icons", True),
-                   guard_dir=guard_dir, guard_unit=guard_unit, **values)
+                   guard_dir=guard_dir, guard_unit=guard_unit,
+                   claude_names=claude.get("names", True), claude_role_hook=claude.get("role_hook", True),
+                   claude_remote_control=claude.get("remote_control", False), **values)
 
     @property
     def runtime(self):

@@ -189,7 +189,53 @@ Brak `REPO` oznacza katalog domowy tylko w `hubi terminal`: agent (`claude`,
 `$REPO` w skrypcie kończy się błędem. Opcje każdego polecenia
 pokazuje `hubi POLECENIE --help`.
 
-### Sesje rozmawiają ze sobą po nazwie
+### Sesje Claude: nazwa, rola i rozmowy bez wklejania
+
+Hubi uruchamia Claude z nazwą `<repo>-<nazwa sesji>`, np. `praca-master`,
+`tv-rev-tv`, `hubi-cli-1` (dla sesji w katalogu domowym: `home-1`). Pod tą
+nazwą sesję widać w Claude Code (`ListAgents`, Remote Control) i pod
+nią inne sesje Claude piszą do niej narzędziem `SendMessage`. Wiadomość
+przychodzi przez lokalne gniazdo Claude Code, budzi bezczynną sesję, a zajętej
+czeka w kolejce. Nic nie jest wklejane do panelu ani nie naciska Entera.
+`hubi send` zostaje do sesji Codexa, który `SendMessage` nie ma.
+
+Dwie działające sesje Claude nie mogą mieć tej samej nazwy (np. repo `a` z
+sesją `b-c` i repo `a-b` z sesją `c`): start drugiej jest odrzucany z prośbą o
+inną nazwę sesji. Wznowienie (`r`) nadaje rozmowie nazwę z Hubi, także starym
+rozmowom z automatycznym tytułem.
+
+Przy starcie, wznowieniu, `/clear`, kompakcji i forku Claude Code uruchamia
+hook Hubi (`hubi6/role_hook.py`, podany przez `--settings`, globalne
+ustawienia Claude zostają nietknięte). Jego tekst trafia do rozmowy:
+
+1. zasady rozmów (adres sesji, `SendMessage` zamiast `hubi send`, zgodę
+   właściciela daje tylko właściciel, zadania od mastera w ramach roli);
+2. karta roli z `~/.config/hubi6/roles/<repo>/<nazwa sesji>.md`, np.
+   `~/.config/hubi6/roles/praca/master.md` — kilka linii: kim sesja jest, kto
+   jest masterem, do kogo pisze, czego nie robi;
+3. decyzje właściciela z `~/.config/hubi6/roles/<repo>/_DECYZJE.md`,
+   najnowsze na górze (podkreślnik: nazwa sesji nie może się od niego zaczynać,
+   więc żadna karta nie zajmie tego pliku).
+
+Całość ma najwyżej 9000 znaków (dłuższy tekst Claude Code odkłada do pliku).
+Przy braku miejsca zostają zasady i karta, a odpadają najstarsze decyzje.
+Brak karty albo błąd w pliku nie blokuje startu: sesja dostaje same zasady i
+ścieżkę, gdzie kartę zapisać. Kartę dostaje tylko proces Claude, który
+uruchomiło Hubi (`HUBI6_PID`). Kopia z `/fork` albo sesja przeniesiona do tła
+dostaje przy każdym zdarzeniu, także po kompakcji i `/clear`, informację, że
+jest kopią i nie pełni roli oryginału. Subagent ani `claude -p` uruchomione z
+sesji nic nie dostają. Folder kart Hubi podaje hookowi w poleceniu, więc własne
+`XDG_CONFIG_HOME` działa tak samo w Hubi i w sesji.
+Plik karty zmieniony w trakcie pracy działa od następnego `/clear`.
+
+Nazwa i hook przeżywają restart Claude w miejscu (aktualizacja `/restart`):
+`--settings` zostaje w jego poleceniu, a nazwa w transkrypcie.
+
+Nie przełączaj w oknie sesji na inną rozmowę z listy `/resume`: Claude może
+wtedy przyjąć nazwę tamtej rozmowy, a hook dalej poda nazwę z Hubi. Inną
+rozmowę otwieraj osobną sesją Hubi, a do swojej wracaj przez `r` w Hubi.
+
+### Sesje rozmawiają ze sobą po nazwie (`hubi send`)
 
 Sesję wskazuje się nazwą: rodzaj, repozytorium i nazwa sesji, np. `claude praca`
 albo `claude hubi-cli 2`. Numer panelu tmux (`%14`) nie jest adresem: zmienia
@@ -335,6 +381,9 @@ Plik `~/.config/hubi6/config.toml` jest opcjonalny. Wzór z opisem:
 | `[ui] icons` | `true` | `false` = sam ASCII |
 | `[guard] dir` | `~/.cache/praca/codex-watchdog` | katalog strażnika limitu Codexa; `""` ukrywa strażnika |
 | `[guard] unit` | `praca-codex-watchdog` | jego jednostka systemd użytkownika (bez `.service`) |
+| `[claude] names` | `true` | Claude dostaje nazwę `<repo>-<nazwa>` (`--name`) |
+| `[claude] role_hook` | `true` | hook z zasadami, kartą roli i decyzjami (`--settings`) |
+| `[claude] remote_control` | `false` | sesja widoczna na claude.ai/code i w aplikacji Claude (`--remote-control`); transkrypt jest wtedy przechowywany na serwerach Anthropic, a restart w miejscu jest blokowany, dopóki Remote Control jest połączony |
 
 Codex startuje bez okna aktualizacji (`check_for_update_on_startup=false`). W tym
 oknie domyślne jest „Update now”, więc każdy Enter, także z `hubi send` albo od

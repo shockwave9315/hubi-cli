@@ -29,7 +29,15 @@ import json,os,signal,sys,time
 from pathlib import Path
 signal.signal(signal.SIGHUP,signal.SIG_IGN)
 print("FAKE AGENT READY",flush=True)
-Path(".agent-"+str(os.getpid())).write_text(json.dumps({"argv":sys.argv,"env":dict(os.environ)}))
+hook = {}
+if "--settings" in sys.argv:
+    # Like Claude: run each SessionStart hook through a shell, as a child of this process.
+    import subprocess
+    command = json.loads(sys.argv[sys.argv.index("--settings")+1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    for source in ("startup", "compact"):
+        hook[source] = subprocess.run(["/bin/sh", "-c", command], input=json.dumps({"source": source}), capture_output=True,
+                                      text=True, env={**os.environ, "CLAUDE_CODE_ENTRYPOINT": "cli"}, timeout=20).stdout
+Path(".agent-"+str(os.getpid())).write_text(json.dumps({"argv":sys.argv,"env":dict(os.environ),"hook":hook}))
 opened = {}
 while True:
     # Like Codex: keep every conversation file listed in .open open until exit.
