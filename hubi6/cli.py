@@ -80,6 +80,11 @@ def parser():
                    help=f"nazwa sesji (domyślnie: {DEFAULT_NAME})")
     c.add_argument("-m", "--message", metavar="TEKST", help="treść; bez tej opcji czytana ze standardowego wejścia")
     c.add_argument("--no-enter", action="store_true", help="tylko wklej, bez naciskania Enter")
+    c = sub.add_parser("notify", help="sygnał na telefon właściciela (ntfy), gdy sesja potrzebuje jego odpowiedzi",
+                       epilog="Ustawienia: ~/.config/hubi6/ntfy.toml (url, topic), token opcjonalnie w ~/.config/hubi6/ntfy.token (0600). "
+                              "Kody wyjścia: 0 = ntfy potwierdziło albo właściciel pisze teraz w tej sesji; 2 = nie wysłano.")
+    c.add_argument("-m", "--message", metavar="TEKST", required=True, help="krótkie pytanie, bez haseł i danych prywatnych")
+    c.add_argument("--force", action="store_true", help="wyślij także wtedy, gdy właściciel pisze teraz w tej sesji")
     for name, text in (("stop", "zatrzymaj sesję"), ("inspect", "szczegóły sesji (JSON)"), ("attach", "wejdź do sesji"),
                        ("reconcile", "napraw niespójną sesję")):
         c = sub.add_parser(name, help=text)
@@ -265,6 +270,8 @@ def execute(args):
         return guard(app, args)
     elif args.command == "restore":
         return restore(app, args)
+    elif args.command == "notify":
+        return notify(app, args)
     elif args.command == "github":
         from .github import GitHub
         gh = GitHub(app)
@@ -387,6 +394,25 @@ def guard(app, args):
             print(f"Strażnik działa z wersją {args.version}.")
         else:
             print(f"watchdog.sh to teraz wersja {args.version}. Strażnik nie działa: hubi guard start")
+    return 0
+
+
+def notify(app, args):
+    from . import notify as ntfy
+    try:
+        settings = ntfy.load(app.c.config_base)
+        if not settings:
+            raise ntfy.NotifyError(f"brak ustawień: zapisz url i topic w {app.c.config_base/'ntfy.toml'}")
+        if not args.message.strip():
+            raise ntfy.NotifyError("pusta wiadomość")
+        if not args.force and ntfy.owner_present(os.environ):
+            print("Nie wysłano: właściciel pisze teraz w tej sesji, zapytaj go tutaj.")
+            return 0
+        ntfy.send(settings, f"{ntfy.who(os.environ)} pyta", args.message)
+    except ntfy.NotifyError as e:
+        print(f"Hubi: nie wysłano na telefon: {e}", file=sys.stderr)
+        return 2
+    print("Wysłano na telefon właściciela.")
     return 0
 
 

@@ -387,8 +387,15 @@ class App:
             # folder as an argument, since XDG_CONFIG_HOME does not reach the session.
             command = shlex.join([sys.executable, "-I", str(hook), "--roles", str(self.c.config_base/"roles"),
                                   "--bind", str(self.c.conversations/(key+".json"))])
-            flags += ["--settings", json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}},
-                                               separators=(",", ":"))]
+            hooks = {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}
+            if (self.c.config_base/"ntfy.toml").exists():
+                # async: the phone is told while the dialog is already on the screen.
+                push = {"type": "command", "async": True, "timeout": 15, "command": shlex.join(
+                    [sys.executable, "-I", str(Path(__file__).with_name("notify.py").resolve()),
+                     "--config", str(self.c.config_base), "--state", str(self.c.state_base)])}
+                hooks["PreToolUse"] = [{"matcher": "AskUserQuestion", "hooks": [push]}]
+                hooks["Notification"] = [{"matcher": "permission_prompt|elicitation_dialog", "hooks": [push]}]
+            flags += ["--settings", json.dumps({"hooks": hooks}, separators=(",", ":"))]
         if self.c.claude_remote_control:
             flags += ["--remote-control", name]
         return flags

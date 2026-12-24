@@ -237,6 +237,25 @@ Nie przełączaj w oknie sesji na inną rozmowę z listy `/resume`: Claude może
 wtedy przyjąć nazwę tamtej rozmowy, a hook dalej poda nazwę z Hubi. Inną
 rozmowę otwieraj osobną sesją Hubi, a do swojej wracaj przez `r` w Hubi.
 
+### Pytanie sesji na telefon (ntfy)
+
+Gdy Claude otworzy okno z pytaniem albo prośbą o zgodę, Hubi wysyła treść na
+Twój temat ntfy, z nazwą sesji w tytule. Każda sesja (także Codex) może też
+sama wysłać `hubi notify -m "pytanie"`; zasadę dostaje przy starcie. Nic nie
+wychodzi, gdy w ciągu ostatnich 2 minut pisałeś w tej sesji.
+
+Ustawienia to osobny plik `~/.config/hubi6/ntfy.toml`; bez niego funkcja jest
+wyłączona. Działa w sesjach uruchomionych po jego zapisaniu:
+
+```toml
+url = "https://ntfy.example.org"
+topic = "alarmy"
+```
+
+Jeśli serwer wymaga tokenu, zapisz sam token w `~/.config/hubi6/ntfy.token`
+(prawa 0600). Hubi musi mieć dostęp do serwera bez logowania w przeglądarce:
+przekierowanie Cloudflare Access traktuje jako odmowę.
+
 ### Rozmowa po `/clear` i po nagłym restarcie
 
 Hook Hubi zapisuje rozmowę sesji Claude od razu po `/clear` (i po wybraniu
