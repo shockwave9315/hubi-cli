@@ -10,6 +10,7 @@ Which turn answers: the one the message is in, or the one that follows it after
 a usage limit when nobody but Hubi's own "continue" spoke in between, or any
 later one whose final message carries the number (Codex is asked to end with
 it). Never simply the next turn: that may be the owner's own talk with Codex.
+For the same reason a turn in which somebody else spoke too needs the number.
 
 How it arrives: the report is a file; one short line with its path is typed
 into the asking session, which reads it as a tool's result. A pasted report
@@ -30,7 +31,7 @@ import subprocess
 import time
 
 from . import notify
-from .codex_resume import QUIET, REASONS, TEXT, enabled, input_empty, last_turn_event, only_one, push, styled
+from .codex_resume import QUIET, REASONS, TEXT, enabled, input_empty, last_turn_event, only_one, push, styled, turn_start
 from .core.model import DEFAULT_INSTANCE, DEFAULT_NAME, UUID, HubiError, State, Unavailable, display_name, key_id
 from .services import Pasted
 from .storage import atomic_json, private_json
@@ -48,6 +49,9 @@ def folder(c):
 
 def asked_mark(number):
     return f"[Hubi, zlecenie {number}]"
+
+
+ANY_ASKED = re.compile(r"\[Hubi, zlecenie [0-9a-f]{10}\]")
 
 
 def answer_mark(number):
@@ -96,7 +100,8 @@ def ask(app, repo, instance, text, env, *, is_copy=notify.is_copy):
     number = secrets.token_hex(5)
     file, offset = app.codex_file(w), 0
     try:
-        offset = os.stat(file).st_size if file else 0
+        # From the start of a turn that runs already: what was said in it before counts too.
+        offset = turn_start(file) if file else 0
     except OSError:
         file = None
     request = {"number": number, "at": time.time(), "about": brief(text),
@@ -160,15 +165,17 @@ def look(file, offset, number):
     """What became of a request in one conversation file.
 
     {"seen": the message arrived, "cut": its turn ended without an answer and
-     the owner went on with something else,
+     the owner went on with something else, "mixed": its turn ended with an
+     answer that may be meant for somebody else who spoke in it,
      "turn", "text", "error": the turn that answered it, if any}"""
-    out = {"seen": False, "cut": False}
+    out = {"seen": False, "cut": False, "mixed": False}
     try:
         f = open(file, "rb")
     except OSError:
         return out
     ours = False                                        # the current turn works on this request
     paused = False                                      # it stopped at a limit; Hubi's "continue" goes on with it
+    foreign = offset > 0                                # somebody other than Hubi's askers spoke in this turn (or: its start is unknown)
     automatic = tuple(TEXT.values())
     with f:
         if offset <= os.fstat(f.fileno()).st_size:
@@ -187,6 +194,7 @@ def look(file, offset, number):
                 text = spoken(p)
                 if text is None:
                     continue
+                foreign = foreign or not (ANY_ASKED.search(text) or text.strip().startswith(automatic))
                 if asked_mark(number) in text:
                     out["seen"], ours, paused = True, True, False
                 elif paused:
@@ -194,6 +202,8 @@ def look(file, offset, number):
                     out["cut"] = out["cut"] or not ours
             elif event.get("type") != "event_msg":
                 continue
+            elif p.get("type") == "task_started":
+                foreign = foreign and paused
             elif p.get("type") == "turn_aborted" and ours:
                 out["cut"], ours = True, False
             elif p.get("type") == "task_complete" and out["seen"]:
@@ -203,10 +213,10 @@ def look(file, offset, number):
                 text = text if isinstance(text, str) else ""
                 if info in REASONS:
                     paused, ours = ours, False
-                elif ours or answer_mark(number) in text:
+                elif answer_mark(number) in text or ours and not (foreign and text.strip()):
                     return {**out, "turn": str(p.get("turn_id")), "text": text, "error": info or ("" if text.strip() else "bez odpowiedzi")}
                 else:
-                    paused = False
+                    out["mixed"], ours, paused = out["mixed"] or ours, False, False
     return out
 
 
@@ -264,16 +274,23 @@ def step(app, r, live, said, now, tell, typed):
         forget(c, r)
         said.append(f"{name}: zlecenie {r['number']} od {asker} zamknięte po 3 dniach")
         if not r.get("told"):
-            tell(f"{name} przez 3 dni nie odpowiedział sesji {asker} na „{r['about']}”. Już nie czekam.")
+            tell(f"{name} przez 3 dni nie odpowiedział sesji {asker}. Już nie czekam.")
         return
-    found, closing = find(app, r, codex), True
+    found, known = find(app, r, codex), r.setdefault("known", [])
+    # Bad news is told once each and closes nothing: the answer may still come.
+    news = None
     if "turn" in found:
         line = answered(c, r, name, found)
-    elif not found["seen"] and codex and found["resting"] and now()-r["at"] > UNSEEN:
-        line = (f"{name} prawdopodobnie nie dostał Twojej wiadomości „{r['about']}”: nie ma jej w jego rozmowie "
-                "(np. stał na oknie wyboru). Wyślij ją ponownie.")
-    elif found["cut"] and not r.get("cut"):
-        closing = False
+    elif not found["seen"] and codex and found["resting"] and now()-r["at"] > UNSEEN and "unseen" not in known:
+        news = "unseen"
+        line = (f"{name} jeszcze nie przyjął Twojej wiadomości „{r['about']}”: nie ma jej w jego rozmowie (np. czeka w jego polu albo "
+                "stał na oknie wyboru). Dalej czekam na odpowiedź. Zanim wyślesz ją drugi raz, zapytaj właściciela.")
+    elif found["mixed"] and "mixed" not in known:
+        news = "mixed"
+        line = (f"{name} skończył turę z Twoim zleceniem „{r['about']}”, ale ktoś inny też w niej pisał, a odpowiedź nie ma numeru zlecenia, "
+                f"więc jej nie przekazuję. Poproś go o wynik, zakończony linią {answer_mark(r['number'])}.")
+    elif found["cut"] and "cut" not in known:
+        news = "cut"
         line = (f"Praca, którą {name} robi dla Ciebie („{r['about']}”), została przerwana. Odpowiedź przyjdzie tylko, jeśli on "
                 "dokończy to zlecenie. Nie wysyłaj go ponownie bez pytania właściciela.")
     else:
@@ -281,10 +298,10 @@ def step(app, r, live, said, now, tell, typed):
     problem = deliver(app, live, r, line, typed, now)
     if problem is None:
         said.append(f"{name}: wiadomość dla {asker} dostarczona ({r['number']})")
-        if closing:
+        if not news:
             forget(c, r)
             return
-        r["cut"] = True
+        known.append(news)
         for k in ("late", "told", "sending"):
             r.pop(k, None)
     else:
@@ -310,7 +327,10 @@ def find(app, r, codex):
             return out
     # Typed during a turn, it may reach the conversation only when the turn takes it in.
     last = last_turn_event(current) if current else {}
-    return {"seen": False, "cut": False, "resting": last is not None and last.get("type") != "task_started"}
+    # Stopped at a limit, that turn is not over: codex_resume makes it go on.
+    error = (last or {}).get("error")
+    stopped = isinstance(error, dict) and error.get("codex_error_info") in REASONS
+    return {"seen": False, "cut": False, "mixed": False, "resting": last is not None and last.get("type") != "task_started" and not stopped}
 
 
 def report(c, r):

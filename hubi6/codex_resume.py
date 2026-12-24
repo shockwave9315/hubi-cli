@@ -87,6 +87,25 @@ def last_turn_event(file):
     return None
 
 
+def turn_start(file):
+    """Where the turn that runs now begins in the file, or the file's end when none runs."""
+    end = os.stat(file).st_size
+    with open(file, "rb") as f:
+        place = f.seek(max(0, end-TAIL))
+        start = end
+        for line in f:
+            if b'"task_' in line or b'"turn_aborted"' in line:
+                try:
+                    event = json.loads(line)
+                    kind = event["payload"].get("type") if event.get("type") == "event_msg" else None
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    kind = None
+                if kind in ("task_started", "task_complete", "turn_aborted"):
+                    start = place if kind == "task_started" else end
+            place += len(line)
+    return start
+
+
 def last_stop(file):
     """{turn, kind, at} when the conversation's last turn event is a stop we can undo, else None."""
     payload = last_turn_event(file) or {}

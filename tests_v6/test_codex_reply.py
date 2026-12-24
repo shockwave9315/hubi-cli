@@ -47,8 +47,24 @@ class Look(unittest.TestCase):
         self.assertEqual((found["seen"], found["turn"], found["text"], found["error"]), (True, "t1", "Raport", ""))
 
     def test_a_message_taken_in_during_a_turn(self):
-        found = self.look(user(self.ASK)+event("task_complete", "t1", T0, last_agent_message="Raport"), before=event("task_started", "t1"))
-        self.assertEqual(found["text"], "Raport")
+        other = "A to? "+cr.asked_mark("abcdef0123")
+        for answer, others in (("Raport", (other,)), ("Raport "+cr.answer_mark("abcdef0123"), (other,)), ("Raport "+cr.answer_mark(self.N), ("właściciel",))):
+            found = self.look(event("task_started", "t1")+"".join(map(user, others))+user(self.ASK)
+                              + event("task_complete", "t1", T0, last_agent_message=answer))
+            self.assertEqual(found["text"], answer)
+        found = self.look(user(self.ASK)+event("task_complete", "t1", T0, last_agent_message="x"), before="coś\n")
+        self.assertTrue(found["mixed"])                                  # the turn's start is unknown: only with the number
+
+    def test_somebody_else_in_the_same_turn_needs_the_number(self):
+        for said in ((self.ASK, "prywatne pytanie"), ("prywatne pytanie", self.ASK)):
+            found = self.look(turn("t1", *said, answer="odpowiedź na prywatne"))
+            self.assertNotIn("turn", found)
+            self.assertEqual((found["mixed"], found["cut"]), (True, False))
+            self.assertEqual(self.look(turn("t1", *said, answer="Raport "+cr.answer_mark(self.N)))["turn"], "t1")
+            later = self.look(turn("t1", *said, answer="na prywatne")+turn("t2", "a raport?", answer="Raport "+cr.answer_mark(self.N)))
+            self.assertEqual(later["turn"], "t2")
+        stop = event("task_started", "t1")+user(self.ASK)+user("prywatne")+event("task_complete", "t1", T0, "usage_limit_exceeded")
+        self.assertTrue(self.look(stop+turn("t2", TEXT["limit"], answer="na prywatne"))["mixed"])     # it is still that turn's work
 
     def test_not_ended_yet(self):
         for text in ("", event("task_started", "t1"), event("task_started", "t1")+user(self.ASK), turn("t1", "coś innego", answer="x")):
@@ -347,8 +363,45 @@ class Deliver(Fixture):
         self.assertEqual(self.sent, [])
         self.codex(event("task_complete", "t1", T0, last_agent_message="co innego"))
         self.tick()
-        self.assertIn("nie dostał", self.sent[0][3])
+        self.assertIn("jeszcze nie przyjął", self.sent[0][3])
+        self.tick()
+        self.assertEqual((len(self.sent), len(self.open())), (1, 1))      # told once, still open
+
+    def test_a_message_taken_in_late_still_gets_its_answer(self):
+        message, _ = self.ask()
+        self.tick(cr.UNSEEN+1)
+        self.assertEqual(len(self.sent), 1)
+        self.codex(turn("t1", message, answer="Raport"))                 # somebody pressed Enter in Codex's field
+        self.tick()
+        self.assertIn("odpowiedział", self.sent[1][3])
         self.assertEqual(self.open(), [])
+
+    def test_a_turn_stopped_by_a_limit_is_no_rest(self):
+        self.codex(event("task_started", "t1")+user("praca"))
+        message, _ = self.ask()
+        self.codex(event("task_complete", "t1", T0, "usage_limit_exceeded"))
+        self.tick(cr.UNSEEN+1)
+        self.assertEqual(self.sent, [])
+        self.codex(turn("t2", TEXT["limit"], message, answer="Raport "+cr.answer_mark(self.open()[0])))
+        self.tick()
+        self.assertIn("odpowiedział", self.sent[0][3])
+
+    def test_the_owner_wrote_in_the_same_turn(self):
+        message, request = self.ask()
+        self.codex(turn("t1", message, "prywatne", answer="sekret"))
+        self.tick()
+        self.tick()
+        self.assertEqual((len(self.sent), len(self.open())), (1, 1))
+        self.assertIn("nie przekazuję", self.sent[0][3])
+        self.assertFalse(list(cr.folder(self.app.c).glob("*.md")))
+
+    def test_the_owners_question_from_before_the_request_counts_too(self):
+        self.codex(event("task_started", "t1")+user("prywatne"))
+        message, request = self.ask()
+        self.assertLess(request["offset"], self.rollout.stat().st_size)
+        self.codex(user(message)+event("task_complete", "t1", T0, last_agent_message="sekret"))
+        self.tick()
+        self.assertIn("nie przekazuję", self.sent[0][3])
 
     def test_a_new_codex_conversation(self):
         _, request = self.ask()
