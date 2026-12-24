@@ -112,6 +112,7 @@ class GuardSourceTests(unittest.TestCase):
 
 @unittest.skipUnless(LAB, "the guard's own tests use tmux; they run only in the lab UID")
 class GuardOwnTests(unittest.TestCase):
+    @unittest.skipIf(os.environ.get("HUBI6_GUARD_TESTS") == "separate", "tools/test_v6.py runs it beside this suite")
     def test_guard_test_suite_passes(self):
         p = subprocess.run(["bash", str(SRC/"tests/run.sh")], capture_output=True, text=True, timeout=1200)
         tail = "\n".join(p.stdout.splitlines()[-15:])
