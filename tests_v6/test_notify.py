@@ -1,4 +1,5 @@
 """ntfy: a session's question reaches the owner's phone. A local HTTP server stands in for ntfy."""
+import email.header
 import http.server
 import io
 import json
@@ -22,7 +23,7 @@ class Server:
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
-                got.append((self.path, dict(self.headers), json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                got.append((self.path, dict(self.headers), self.rfile.read(int(self.headers["Content-Length"])).decode()))
                 self.send_response(status)
                 for k, v in headers:
                     self.send_header(k, v)
@@ -94,11 +95,12 @@ class Load(Case):
 class Send(unittest.TestCase):
     def test_delivers_polish_text_and_token(self):
         with Server() as server:
-            notify.send(notify.Settings(server.url, "alarmy", "tk"), "praca-master pyta", "Czy scalać\ngałąź?\x1b[0m "+"ż"*900)
+            notify.send(notify.Settings(server.url, "alarmy", "tk"), "praca-żółw pyta", "Czy scalać\ngałąź?\x1b[0m "+"ż"*900)
         path, headers, body = server.got[0]
-        self.assertEqual((path, headers["Authorization"], body["topic"], body["title"]), ("/", "Bearer tk", "alarmy", "praca-master pyta"))
-        self.assertTrue(body["message"].startswith("Czy scalać gałąź? [0m żżż"))
-        self.assertEqual(len(body["message"]), notify.TEXT_LIMIT)
+        title = str(email.header.make_header(email.header.decode_header(headers["Title"])))
+        self.assertEqual((path, headers["Authorization"], title), ("/alarmy", "Bearer tk", "praca-żółw pyta"))
+        self.assertTrue(body.startswith("Czy scalać gałąź? [0m żżż"))
+        self.assertEqual(len(body), notify.TEXT_LIMIT)
 
     def test_a_login_redirect_is_not_a_delivery(self):
         with Server(302, b"", [("Location", "/login")]) as server:
@@ -107,7 +109,7 @@ class Send(unittest.TestCase):
         self.assertEqual(len(server.got), 1)                 # never followed
 
     def test_refusals_and_odd_answers(self):
-        for status, body, words in ((401, b"", "token"), (403, b"", "tematu"), (500, b"", "500"),
+        for status, body, words in ((401, b"", "token"), (403, b"", "tematu"), (404, b"", "tokenu"), (500, b"", "500"),
                                     (200, b"<html>", "brak połączenia"), (200, b"{}", "nie potwierdziło")):
             with Server(status, body) as server, self.assertRaisesRegex(notify.NotifyError, words):
                 notify.send(notify.Settings(server.url, "a", "sekret"), "t", "x")
