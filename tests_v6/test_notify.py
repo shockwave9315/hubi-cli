@@ -81,6 +81,11 @@ class Load(Case):
         self.assertNotIn("tk_abc", str(caught.exception))
         secret.chmod(0o600)
         self.assertEqual(notify.load(self.dir).token, "tk_abc")
+        for bad, words in ((b"\xff\xfe", "odczytać"), (b"  \n", "pusty")):
+            secret.write_bytes(bad)
+            with self.assertRaisesRegex(notify.NotifyError, words):
+                notify.load(self.dir)
+        secret.write_text("tk_abc")
         self.setup_file('url = "http://ntfy.example"\ntopic = "a"')
         with self.assertRaisesRegex(notify.NotifyError, "https"):
             notify.load(self.dir)
@@ -123,7 +128,7 @@ class Present(unittest.TestCase):
         return run
 
     def test_only_a_fresh_key_in_this_session_counts(self):
-        for activity, expected in (("1000\n1950\n", True), ("1000\n", False), ("", False), ("śmieci", False)):
+        for activity, expected in (("1000\n1980\n", True), ("1950\n", False), ("1000\n", False), ("", False), ("śmieci", False)):
             self.assertIs(notify.owner_present(ENV, now=2000, run=self.tmux(activity)), expected, activity)
         self.assertFalse(notify.owner_present({**ENV, "HUBI6_PID": "7"}, now=2000, run=self.tmux("1999")))
         self.assertFalse(notify.owner_present({}, now=2000, run=self.tmux("1999")))
@@ -133,40 +138,119 @@ class Present(unittest.TestCase):
         self.assertFalse(notify.owner_present(ENV, run=missing))
 
 
+class Unanswered(unittest.TestCase):
+    """The owner gives a task and puts the phone away; or stays and answers."""
+    def wait(self, keys, closes_at=None):
+        """keys: when they type; closes_at: when the dialog is answered. Returns (push?, seconds waited)."""
+        now = [1000.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+        pushed = notify.unanswered(ENV, typed=lambda env: max((k for k in keys if k <= now[0]), default=0),
+                                   is_open=lambda env: closes_at is None or now[0] < closes_at, clock=lambda: now[0], sleep=sleep)
+        return pushed, now[0]-1000
+
+    def test_nobody_there_is_told_at_once(self):
+        self.assertEqual(self.wait([]), (True, 0))
+        self.assertEqual(self.wait([900]), (True, 0))
+
+    def test_put_away_after_typing_is_still_told(self):
+        pushed, waited = self.wait([990])
+        self.assertTrue(pushed)
+        self.assertTrue(50 <= waited <= 55, waited)
+        pushed, waited = self.wait([990, 1030])              # one more key, then away
+        self.assertTrue(pushed)
+        self.assertTrue(90 <= waited <= 95, waited)
+
+    def test_an_answer_ends_it_quietly(self):
+        self.assertFalse(self.wait([995, 1012], closes_at=1012)[0])
+
+    def test_endless_typing_ends_before_claudes_timeout(self):
+        pushed, waited = self.wait(range(1000, 3000))
+        self.assertTrue(pushed)
+        self.assertTrue(waited < 900-notify.TIMEOUT, waited)
+
+    def test_status_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**ENV, "CLAUDE_CONFIG_DIR": tmp}
+            self.assertTrue(notify.still_open(env))
+            Path(tmp, "sessions").mkdir()
+            for status, expected in (("waiting", True), ("busy", False), ("idle", False)):
+                Path(tmp, "sessions/42.json").write_text(json.dumps({"status": status}))
+                self.assertIs(notify.still_open(env), expected)
+
+
+class Copy(Case):
+    def proc(self, *rows):
+        for pid, name, parent in rows:
+            (self.dir/str(pid)).mkdir()
+            (self.dir/str(pid)/"stat").write_text(f"{pid} ({name}) S {parent} 1 1")
+        return notify.is_copy(ENV, self.dir, rows[0][0])
+
+    def test_the_original(self):
+        self.assertFalse(self.proc((90, "python3", 80), (80, "sh", 42), (42, "claude", 5), (5, "tmux: server", 1)))
+
+    def test_a_fork_under_the_original(self):
+        self.assertTrue(self.proc((90, "python3", 80), (80, "sh", 70), (70, "claude", 60), (60, "supervisor", 42), (42, "claude", 5)))
+
+    def test_unknown_is_the_original(self):
+        self.assertFalse(self.proc((90, "python3", 80)))
+
+
+PERMISSION = {"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission"}
+
+
 class Hook(Case):
-    def call(self, event, env=ENV, present=False, deliver=None):
+    def call(self, event, env=ENV, wait=True, deliver=None, copy=False):
         sent = []
         code = notify.hook(["--config", str(self.dir), "--state", str(self.dir)],
                            io.StringIO(event if isinstance(event, str) else json.dumps(event)), env,
-                           deliver=deliver or (lambda s, title, text: sent.append((title, text))), present=lambda env: present)
+                           deliver=deliver or (lambda s, title, text: sent.append((title, text))), wait=lambda env: wait, copy=lambda env: copy)
         self.assertEqual(code, 0)
         return sent
 
-    def fresh(self):
-        for p in self.dir.glob("ntfy-*"):
-            p.unlink()
+    def ask(self, text):
+        return {**ASK, "tool_input": {"questions": [{"question": text}]}}
 
-    def test_a_dialog_is_pushed_once(self):
+    def broken(self, *args):
+        raise notify.NotifyError("sieć")
+
+    def test_both_events_of_one_dialog_give_one_push(self):
         self.setup_file()
         self.assertEqual(self.call(ASK), [("praca-master pyta", "Scalać?")])
-        permission = {"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Zgoda?"}
-        self.assertEqual(self.call(permission), [])          # the second event of the same dialog
-        self.assertEqual(self.call(permission, env={**ENV, "HUBI6_NAME": "rev"}), [("praca-rev pyta", "Zgoda?")])
-        self.fresh()
-        self.assertEqual(self.call(permission), [("praca-master pyta", "Zgoda?")])
+        self.assertEqual(self.call(PERMISSION), [])
+        self.assertEqual(self.call(PERMISSION, env={**ENV, "HUBI6_NAME": "rev"}), [("praca-rev pyta", "Claude czeka na Twoją zgodę")])
+
+    def test_two_questions_in_a_row_both_go(self):
+        self.setup_file()
+        self.assertEqual(len(self.call(self.ask("A?"))+self.call(self.ask("B?"))), 2)
+        self.assertEqual(self.call(self.ask("B?")), [])
+
+    def test_the_second_event_retries_a_failed_first(self):
+        self.setup_file()
+        self.assertEqual(self.call(ASK, deliver=self.broken), [])
+        self.assertEqual(len(self.call(PERMISSION)), 1)
+
+    def test_a_later_permission_is_a_new_matter(self):
+        self.setup_file()
+        self.call(ASK)
+        mark = next(self.dir.glob("ntfy-*"))
+        data = json.loads(mark.read_text())
+        mark.write_text(json.dumps({**data, "asked": data["asked"]-notify.PAIR_SEC-1}))
+        self.assertEqual(len(self.call(PERMISSION)), 1)
+
+    def test_a_copy_says_so_and_ignores_the_originals_window(self):
+        self.setup_file()
+        self.assertEqual(self.call(ASK, wait=False, copy=True), [("kopia praca-master pyta", "Scalać?")])
 
     def test_quiet_cases(self):
         self.assertEqual(self.call(ASK), [])                 # not set up
         self.setup_file()
-        self.assertEqual(self.call(ASK, present=True), [])
+        self.assertEqual(self.call(ASK, wait=False), [])
         for event in ({**ASK, "agent_id": "a"}, {**ASK, "tool_name": "Bash"}, "zepsute", "[]",
                       {"hook_event_name": "Notification", "notification_type": "idle_prompt", "message": "x"}):
             self.assertEqual(self.call(event), [], event)
         self.assertEqual(self.call(ASK, env={**ENV, "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}), [])
-
-        def broken(*args):
-            raise notify.NotifyError("sieć")
-        self.assertEqual(self.call(ASK, deliver=broken), [])
 
     def test_names(self):
         self.assertEqual(notify.who({**ENV, "HUBI6_TYPE": "codex"}), "codex praca-master")

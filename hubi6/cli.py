@@ -405,10 +405,11 @@ def notify(app, args):
             raise ntfy.NotifyError(f"brak ustawień: zapisz url i topic w {app.c.config_base/'ntfy.toml'}")
         if not args.message.strip():
             raise ntfy.NotifyError("pusta wiadomość")
-        if not args.force and ntfy.owner_present(os.environ):
+        copy = ntfy.is_copy(os.environ)
+        if not args.force and not copy and ntfy.owner_present(os.environ):
             print("Nie wysłano: właściciel pisze teraz w tej sesji, zapytaj go tutaj.")
             return 0
-        ntfy.send(settings, f"{ntfy.who(os.environ)} pyta", args.message)
+        ntfy.send(settings, f"{ntfy.who(os.environ, copy)} pyta", args.message)
     except ntfy.NotifyError as e:
         print(f"Hubi: nie wysłano na telefon: {e}", file=sys.stderr)
         return 2

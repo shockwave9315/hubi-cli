@@ -240,9 +240,13 @@ rozmowę otwieraj osobną sesją Hubi, a do swojej wracaj przez `r` w Hubi.
 ### Pytanie sesji na telefon (ntfy)
 
 Gdy Claude otworzy okno z pytaniem albo prośbą o zgodę, Hubi wysyła treść na
-Twój temat ntfy, z nazwą sesji w tytule. Każda sesja (także Codex) może też
-sama wysłać `hubi notify -m "pytanie"`; zasadę dostaje przy starcie. Nic nie
-wychodzi, gdy w ciągu ostatnich 2 minut pisałeś w tej sesji.
+Twój temat ntfy, z nazwą sesji w tytule. Gdy właśnie piszesz w tej sesji, Hubi
+czeka, aż przez minutę nie naciśniesz klawisza, i wysyła tylko wtedy, gdy okno
+nadal czeka.
+
+Sesja może też sama wysłać `hubi notify -m "pytanie"`. Sesje Claude dostają tę
+zasadę przy starcie; Codexowi trzeba o niej napisać. Polecenie nie wysyła, gdy
+pisałeś w tej sesji w ostatnich 25 sekundach.
 
 Ustawienia to osobny plik `~/.config/hubi6/ntfy.toml`; bez niego funkcja jest
 wyłączona. Działa w sesjach uruchomionych po jego zapisaniu:
@@ -252,7 +256,8 @@ url = "https://ntfy.example.org"
 topic = "alarmy"
 ```
 
-Jeśli serwer wymaga tokenu, zapisz sam token w `~/.config/hubi6/ntfy.token`
+Jeśli serwer wymaga tokenu, załóż taki, który może tylko pisać i tylko do tego
+tematu (każda sesja działa na Twoim koncie i może go odczytać), i zapisz go w `~/.config/hubi6/ntfy.token`
 (prawa 0600). Hubi musi mieć dostęp do serwera bez logowania w przeglądarce:
 przekierowanie Cloudflare Access traktuje jako odmowę.
 

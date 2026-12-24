@@ -12,6 +12,7 @@ possible. An access token, if the server wants one, is the only content of
 Standard library only; as a hook it runs with -I, prints nothing and always
 exits 0: a phone out of reach must never hold up or change a session.
 """
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -27,8 +28,11 @@ import urllib.request
 
 TIMEOUT = 8
 TEXT_LIMIT = 500
-PRESENT_SEC = 120       # typed in this session less than this ago: the owner sees the question
-HOOK_GAP_SEC = 60       # one dialog may raise two hook events
+PRESENT_SEC = 25        # hubi notify: typed in this session less than this ago, the owner sees the question
+QUIET_SEC = 60          # a dialog: wait until no key came for this long, then push if it is still open
+HOOK_MAX_SEC = 840      # the hook gives up before Claude's own timeout for it (services: 900)
+PAIR_SEC = 15           # a question raises PreToolUse and, 6 s later, a permission_prompt (Claude Code 2.1.358)
+SAME_SEC = 60           # the same text from one session this soon is the same matter
 TOPIC = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -61,7 +65,12 @@ def load(base):
         info = secret.stat()
         if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
             raise NotifyError(f"{secret} musi należeć do Ciebie i mieć prawa 0600")
-        token = secret.read_text().strip()
+        try:
+            token = secret.read_text(encoding="utf-8").strip()
+        except (OSError, ValueError) as e:
+            raise NotifyError(f"nie da się odczytać {secret}: {type(e).__name__}") from None
+        if not token:
+            raise NotifyError(f"{secret} jest pusty: wpisz token albo usuń plik")
         if not token.isascii() or not token.isprintable() or " " in token:
             raise NotifyError(f"{secret}: token ma być jedną linią bez spacji")
         if token and parts.scheme != "https":
@@ -103,18 +112,40 @@ def send(settings, title, text, opener=None):
         raise NotifyError("ntfy nie potwierdziło wiadomości")
 
 
-def who(env):
-    """"praca-master", "codex praca-wykonawca", or "Hubi" outside a session."""
+def is_copy(env, proc="/proc", pid=None):
+    """Whether this runs under another Claude than the one Hubi started (a /fork copy keeps its HUBI6_*).
+
+    The nearest process named claude decides; unknown counts as the original."""
+    pid = os.getpid() if pid is None else pid
+    for _ in range(30):
+        try:
+            stat_line = Path(proc, str(pid), "stat").read_text()
+            name, parent = stat_line[stat_line.index("(")+1:stat_line.rindex(")")], stat_line[stat_line.rindex(")")+2:].split()[1]
+        except (OSError, ValueError, IndexError):
+            return False
+        if str(pid) == env.get("HUBI6_PID"):
+            return False
+        if name == "claude":
+            return True
+        pid = int(parent)
+        if pid <= 1:
+            return False
+    return False
+
+
+def who(env, copy=False):
+    """"praca-master", "codex praca-wykonawca", "kopia praca-master", or "Hubi" outside a session."""
     repo, name, kind = env.get("HUBI6_REPO"), env.get("HUBI6_NAME"), env.get("HUBI6_TYPE")
     if not repo or not name:
         return "Hubi"
     home = os.path.expanduser("~")
     label = f"{'home' if repo == home else Path(repo).name}-{name}"
-    return label if kind == "claude" else f"{kind} {label}"
+    label = label if kind == "claude" else f"{kind} {label}"
+    return "kopia "+label if copy else label
 
 
-def owner_present(env, now=None, run=subprocess.run):
-    """Whether someone typed in this very session a moment ago. Unknown counts as no.
+def last_key(env, run=subprocess.run):
+    """When someone last typed in this very session, 0 when nobody did or it is unknown.
 
     A session does not have TMUX in its environment; its pane is the one whose
     process is HUBI6_PID (the worker execs the agent). Read-only, -N: never
@@ -127,55 +158,96 @@ def owner_present(env, now=None, run=subprocess.run):
 
     pid = env.get("HUBI6_PID", "")
     if not pid.isdecimal():
-        return False
+        return 0
     try:
         panes = dict(line.split(" ", 1) for line in ask("list-panes", "-a", "-F", "#{pane_pid} #{session_name}").splitlines())
         if pid not in panes:
-            return False
-        typed = [int(x) for x in ask("list-clients", "-t", "="+panes[pid], "-F", "#{client_activity}").split()]
+            return 0
+        return max((int(x) for x in ask("list-clients", "-t", "="+panes[pid], "-F", "#{client_activity}").split()), default=0)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    return (time.time() if now is None else now)-max(typed, default=0) < PRESENT_SEC
+        return 0
 
 
-def recently(folder, label, now=None):
-    """Whether this session's hook already pushed within HOOK_GAP_SEC; marks this one."""
-    now = time.time() if now is None else now
-    mark = Path(folder)/("ntfy-"+re.sub(r"[^A-Za-z0-9_-]", "_", label))
+def owner_present(env, now=None, run=subprocess.run):
+    return (time.time() if now is None else now)-last_key(env, run) < PRESENT_SEC
+
+
+def still_open(env):
+    """Whether this session's Claude still waits on a dialog; unknown counts as yes: better one push too many."""
+    base = Path(env.get("CLAUDE_CONFIG_DIR") or Path.home()/".claude")
     try:
-        if 0 <= now-mark.stat().st_mtime < HOOK_GAP_SEC:
+        return json.loads((base/"sessions"/f"{int(env['HUBI6_PID'])}.json").read_text()).get("status", "waiting") == "waiting"
+    except (OSError, ValueError, KeyError, AttributeError):
+        return True
+
+
+def unanswered(env, typed=last_key, is_open=still_open, clock=time.time, sleep=time.sleep):
+    """True at once when nobody is typing in this session. Otherwise wait until the
+    keys stop for QUIET_SEC: an owner who gave a task and put the phone away
+    must still hear of the question, one who answers must not."""
+    end, waited = clock()+HOOK_MAX_SEC, False
+    while True:
+        quiet = clock()-typed(env)
+        if quiet >= QUIET_SEC:
+            return not waited or is_open(env)
+        if waited and not is_open(env):
+            return False
+        if clock() >= end:
             return True
-    except OSError:
-        pass
-    try:
-        mark.touch(mode=0o600)
-        os.utime(mark, (now, now))
-    except OSError:
-        pass
-    return False
+        waited = True
+        sleep(min(5, max(1, QUIET_SEC-quiet)))
+
+
+def deliver_once(folder, label, kind, text, asked, deliver):
+    """Deliver unless this session already pushed this matter. Noted only after a
+    success, under a lock, so the second event of a dialog retries a failed first."""
+    path = Path(folder)/("ntfy-"+re.sub(r"[^A-Za-z0-9_-]", "_", label))
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "r+", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            last = json.loads(f.read())
+            gap, last_kind, last_text = abs(asked-last["asked"]), last["kind"], last["text"]
+        except (ValueError, KeyError, TypeError):
+            gap, last_kind, last_text = float("inf"), "", ""
+        if (gap < SAME_SEC and text == last_text) or (gap < PAIR_SEC and {kind, last_kind} == {"question", "permission"}):
+            return False
+        deliver()
+        f.seek(0)
+        f.truncate()
+        json.dump({"asked": asked, "kind": kind, "text": text}, f)
+    return True
 
 
 def question(event):
-    """What a hook event asks the owner, or ''."""
+    """(kind, text) a hook event asks the owner; text "" for none."""
     if event.get("agent_id"):
-        return ""
+        return "", ""
     if event.get("hook_event_name") == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         asked = (event.get("tool_input") or {}).get("questions") or []
-        return " / ".join(q["question"] for q in asked if isinstance(q, dict) and isinstance(q.get("question"), str))
-    if event.get("hook_event_name") == "Notification" and event.get("notification_type") in ("permission_prompt", "elicitation_dialog"):
-        return event.get("message") or "Claude czeka na Twoją decyzję"
-    return ""
+        return "question", " / ".join(q["question"] for q in asked if isinstance(q, dict) and isinstance(q.get("question"), str))
+    if event.get("hook_event_name") == "Notification":
+        if event.get("notification_type") == "permission_prompt":
+            return "permission", "Claude czeka na Twoją zgodę"    # Claude's own text names neither tool nor command
+        if event.get("notification_type") == "elicitation_dialog":
+            return "dialog", event.get("message") or "Claude czeka na Twoją odpowiedź"
+    return "", ""
 
 
-def hook(argv, stdin, env, deliver=send, present=owner_present):
+def hook(argv, stdin, env, deliver=send, wait=unanswered, copy=is_copy):
     """--config <dir> --state <dir>. Never raises, never prints."""
     try:
+        asked = time.time()
         opts = dict(zip(argv[::2], argv[1::2]))
         event = json.loads(stdin.read() or "{}")
-        text = question(event) if env.get("CLAUDE_CODE_ENTRYPOINT", "cli") == "cli" else ""
+        kind, text = question(event) if env.get("CLAUDE_CODE_ENTRYPOINT", "cli") == "cli" else ("", "")
         settings = load(opts["--config"]) if text else None
-        if settings and not present(env) and not recently(opts["--state"], who(env)):
-            deliver(settings, f"{who(env)} pyta", text)
+        if settings:
+            copied = copy(env)
+            # Keys and status belong to the original's window, they say nothing about a copy.
+            if copied or wait(env):
+                label = who(env, copied)
+                deliver_once(opts["--state"], label, kind, text, asked, lambda: deliver(settings, f"{label} pyta", text))
     except Exception:  # noqa: BLE001 - see the module text
         pass
     return 0

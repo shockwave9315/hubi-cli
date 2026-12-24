@@ -390,7 +390,8 @@ class App:
             hooks = {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}
             if (self.c.config_base/"ntfy.toml").exists():
                 # async: the phone is told while the dialog is already on the screen.
-                push = {"type": "command", "async": True, "timeout": 15, "command": shlex.join(
+                # It may wait until the owner stops typing (notify.unanswered).
+                push = {"type": "command", "async": True, "timeout": 900, "command": shlex.join(
                     [sys.executable, "-I", str(Path(__file__).with_name("notify.py").resolve()),
                      "--config", str(self.c.config_base), "--state", str(self.c.state_base)])}
                 hooks["PreToolUse"] = [{"matcher": "AskUserQuestion", "hooks": [push]}]
