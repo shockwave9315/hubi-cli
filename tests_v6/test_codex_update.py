@@ -299,6 +299,87 @@ class Update(Fake):
         checked = {**s, "last_update": {**s["last_update"], "key_checked": True}}
         self.assertNotIn("nie sprawdzono", cu.summary(checked, now=self.clock[0])[1])
 
+    # ---- review #20, round 3
+
+    def test_broken_stays_until_repaired_and_next_run_repairs_it(self):
+        self.set(bad="0.180.0")
+        s = self.hanging({"0.178.0"}).update()                 # bad flags, then the way back times out
+        self.assertEqual(s["result"], "broken")
+        self.assertIsNone(self.installed())
+        self.running = [5]                                     # night 2 with a Codex process: still broken
+        s = self.updater().update()
+        self.assertEqual((s["result"], s["repair"]), ("broken", "npm install -g @openai/codex@0.178.0"))
+        self.assertEqual(cu.summary(s)[0], "bad")
+        self.running = []
+        with cu.start_lock(self.c, wait=1):                     # a start holds the lock: still broken
+            self.assertEqual(self.updater().update(wait=.2)["result"], "broken")
+        s = self.updater().update()                            # night 3: repaired
+        self.assertEqual(s["result"], "rolled_back")
+        self.assertEqual(self.installed(), "0.178.0")
+        self.assertNotIn("broken", s)
+        self.assertNotIn("repair", s)
+        self.assertEqual(self.updater().update()["result"], "skipped")
+
+    def test_broken_repaired_by_hand_is_cleared(self):
+        self.set(bad="0.180.0")
+        self.hanging({"0.178.0"}).update()
+        self.set(installed="0.178.0")                          # the owner ran the repair command
+        before = self.installs()
+        s = self.updater().update()
+        self.assertEqual(s["result"], "rolled_back")
+        self.assertIn("ręcznie", s["detail"])
+        self.assertEqual(self.installs(), before)
+
+    def test_back_cut_off_before_npm_finished_completes_the_return(self):
+        self.updater().update()                                # 0.178 -> 0.180
+        u = self.hanging({"0.178.0"})                          # back's npm is cut off, nothing installed
+        real_save = u.save
+        def save(state, **changes):
+            out = real_save(state, **changes)
+            if out.get("result") == "installing":
+                raise RuntimeError("killed")                  # the process dies right after saving "installing"
+            return out
+        u.save = save
+        with self.assertRaisesRegex(RuntimeError, "killed"):
+            u.back()
+        s = cu.read_state(self.c)
+        self.assertEqual(s["installing"]["action"], "back")
+        self.assertIn("0.180.0", s["skipped"])                 # rejected before npm ran
+        (self.reg/"installed").unlink(missing_ok=True)
+        s = self.updater().update()                            # next night finishes the return
+        self.assertEqual(s["result"], "rolled_back")
+        self.assertEqual(self.installed(), "0.178.0")
+        self.assertNotIn("0.178.0", s["skipped"])
+        self.assertEqual(self.updater().update()["result"], "skipped")   # and 0.180 stays out
+
+    def test_back_cut_off_after_npm_finished_stays_back(self):
+        self.updater().update()
+        cu.write_state(self.c, {**cu.read_state(self.c), "result": "installing", "skipped": ["0.180.0"],
+                                "installing": {"action": "back", "from": "0.180.0", "to": "0.178.0", "at": 1}})
+        self.set(installed="0.178.0")
+        s = self.updater().update()
+        self.assertEqual(s["result"], "rolled_back")
+        self.assertEqual(s["skipped"], ["0.180.0"])
+        self.assertIsNone(s.get("last_update"))
+        self.assertEqual(self.updater().update()["result"], "skipped")
+
+    def test_cut_off_install_survives_a_busy_lock(self):
+        cu.write_state(self.c, {"result": "installing", "installing": {"action": "update", "from": "0.178.0", "to": "0.180.0", "at": 1}})
+        (self.reg/"installed").unlink()
+        with cu.start_lock(self.c, wait=1):
+            s = self.updater().update(wait=.2)
+        self.assertEqual(s["installing"]["from"], "0.178.0")
+        self.assertEqual(s["result"], "installing")
+        s = self.updater().update()                            # next night: back to 0.178, not "updated ? -> 0.180"
+        self.assertEqual(s["result"], "rolled_back")
+        self.assertEqual(self.installed(), "0.178.0")
+
+    def test_back_refuses_while_an_update_is_unfinished(self):
+        self.updater().update()
+        cu.write_state(self.c, {**cu.read_state(self.c), "installing": {"action": "update", "from": "a", "to": "b", "at": 1}})
+        with self.assertRaisesRegex(HubiError, "unfinished"):
+            self.updater().back()
+
     def test_old_update_notice_disappears_after_a_week(self):
         self.updater().update()
         self.assertIsNone(cu.summary(cu.read_state(self.c), now=self.clock[0]+8*86400))
