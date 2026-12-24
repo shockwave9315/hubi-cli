@@ -319,6 +319,8 @@ class RenderTests(unittest.TestCase):
         # Codex before it has a topic: the title is only spinner frames.
         self.assertEqual(menu.describe("codex", "node", "⠼ ⠼ | praca", "praca"), "")
         self.assertEqual(menu.describe("claude", "claude", "◐ Test odpowiedzi", "praca"), "Test odpowiedzi")
+        self.assertEqual(menu.describe("claude", "claude", "Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA", "praca"), "")    # not a title
+        self.assertEqual(menu.describe("claude", "claude", "Ga=1 i inne", "praca"), "Ga=1 i inne")
 
     def test_working_is_read_from_real_agent_titles(self):
         # Recorded on 2026-10-14 from Claude Code 2.1.296 and Codex 0.162.1.
