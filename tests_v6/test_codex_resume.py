@@ -1,12 +1,19 @@
 """Codex goes on by itself after a usage limit: one message per stop, only once the limit is back."""
+import contextlib
+from dataclasses import replace
+import io
 import json
+import logging
+import os
 from pathlib import Path
+import symtable
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from hubi6 import codex_resume as cr
+from hubi6 import cli, codex_resume as cr
+from hubi6.config import Config
 from hubi6.core.model import HubiError, State, Unavailable
 from hubi6.services import NotReady
 
@@ -260,6 +267,45 @@ class Tick(unittest.TestCase):
 E = "\x1b"
 HINT = f"{E}[1m›{E}[0m{E}[38;5;252m{E}[48;5;235m {E}[2mAsk Codex to do anything{E}[0m{E}[48;5;235m"
 FOOTER = f"{E}[39m{E}[49m  {E}[38;5;221mGPT-6.3-Astra high{E}[38;5;244m · ~/repos/ha{E}[39m"
+
+
+class Command(unittest.TestCase):
+    """`hubi codex-resume …` as the timer runs it, through main(): the steps alone were tested, the command was broken."""
+    def run_main(self, *argv):
+        logger = logging.getLogger("hubi6")
+        self.addCleanup(setattr, logger, "handlers", list(logger.handlers))      # main() adds a file handler
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        for name in ("state", "config", "run", "cache"):
+            (base/name).mkdir(mode=0o700)
+        with mock.patch.dict(os.environ, {"HOME": tmp.name, "XDG_CONFIG_HOME": tmp.name}):
+            c = Config.load()
+        c = replace(c, home=base, repos=base/"repos", state_base=base/"state", config_base=base/"config",
+                    runtime_base=base/"run", cache_base=base/"cache")
+        out, err, app = io.StringIO(), io.StringIO(), SimpleNamespace(c=c)
+        with mock.patch("hubi6.services.App", lambda config: app), mock.patch("hubi6.cli.Config.load", lambda path=None: c), \
+                mock.patch.object(cr, "tick", lambda a: ["krok pierwszy"]), \
+                mock.patch("hubi6.codex_reply.tick", lambda a: ["krok drugi"]), \
+                mock.patch.object(cr, "switch", lambda a, on: out.write(f"switch {on}\n")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["codex-resume", *argv])
+        self.assertEqual(code, 0, err.getvalue())
+        return out.getvalue()
+
+    def test_every_action(self):
+        self.assertEqual(self.run_main("tick"), "krok pierwszy\nkrok drugi\n")
+        self.assertIn("Wznawianie Codexa po limicie: wyłączone", self.run_main("status"))
+        self.assertIn("switch True", self.run_main("on"))
+        self.assertIn("switch False", self.run_main("off"))
+
+    def test_no_local_name_hides_a_command(self):
+        """It happened with guard and with codex_resume: an import in one branch of execute() broke another."""
+        top = symtable.symtable(Path(cli.__file__).read_text(), "cli.py", "exec")
+        functions = [t for t in top.get_children() if t.get_type() == "function"]
+        commands = {t.get_name() for t in functions}
+        for t in functions:
+            self.assertEqual(commands & (set(t.get_locals())-set(t.get_parameters())), set(), t.get_name())
 
 
 class InputEmpty(unittest.TestCase):
