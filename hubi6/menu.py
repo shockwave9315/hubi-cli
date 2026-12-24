@@ -811,6 +811,7 @@ def tidied(done):
 class Menu:
     def __init__(self, app, reader, screen):
         self.app, self.reader, self.screen = app, reader, screen
+        app.notice = lambda text: None          # the busy line says it; stderr would tear the screen
         self.ui = Ui(autologin=bool(os.environ.get("HUBI_AUTOLOGIN")))
         self.theme = Theme(app.c.ui_color and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb")
         self.glyphs = UNICODE if app.c.ui_icons else ASCII
@@ -1022,7 +1023,9 @@ class Menu:
                 with self.busy("Usuwam poprzednią sesję"+self.glyphs.more):
                     self.app.stop(item.id, expected=item.generation)
         try:
-            with self.busy(f"Uruchamiam {label}"+self.glyphs.more):
+            from .codex_update import WAIT_NOTICE, installing
+            text = WAIT_NOTICE if kind == "codex" and installing(self.app.c) else f"Uruchamiam {label}"+self.glyphs.more
+            with self.busy(text):
                 record = self.app.start(kind, ref.path, instance, resume)
         except HubiError:
             # A start that died immediately stays inspectable: show it.

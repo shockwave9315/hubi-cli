@@ -201,13 +201,17 @@ class App:
                 self.tmux.command("send-keys", "-t", pane, "Enter")
         return w
 
+    def notice(self, text):
+        """A progress note while a command waits (the menu shows its own)."""
+        print(text, file=sys.stderr, flush=True)
+
     def start(self, kind, repo, instance="primary", resume=False):
         if kind != "codex":
             return self._start(kind, repo, instance, resume)
         # A Codex update replaces the program Codex runs from; a start waits
         # for it instead of failing with a missing program (codex_update).
-        from .codex_update import start_lock
-        with start_lock(self.c):
+        from .codex_update import WAIT_NOTICE, start_lock
+        with start_lock(self.c, on_wait=lambda: self.notice(WAIT_NOTICE)):
             return self._start(kind, repo, instance, resume)
 
     def _start(self, kind, repo, instance="primary", resume=False):

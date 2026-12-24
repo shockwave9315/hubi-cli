@@ -354,16 +354,25 @@ hubi codex-update timer off
   przy działającym Codexie (dowolnym procesie `codex` tego użytkownika, także
   spoza Hubi) aktualizacja czeka do następnej nocy, a menu pokazuje „czeka na
   zamknięcie Codexa”.
-- Start Codexa z Hubi czeka, aż trwająca instalacja się skończy. Codex
-  uruchomiony ręcznie poza Hubi widać tylko w sprawdzeniu procesów kilka sekund
-  przed instalacją.
+- Start Codexa z Hubi czeka, aż trwająca instalacja się skończy (najwyżej
+  15 min), i mówi „Trwa aktualizacja Codexa, czekam”. Codex uruchomiony ręcznie
+  poza Hubi widać tylko w sprawdzeniu procesów kilka sekund przed instalacją.
 - Po instalacji Hubi sprawdza wersję, flagi, z którymi uruchamia Codexa
   (`--help`), i to, czy binarka nadal zna `check_for_update_on_startup`. Przy
-  błędzie wraca do poprzedniej wersji, a odrzuconą pomija, dopóki nie wyjdzie
-  nowsza.
+  błędzie (także przekroczonym czasie npm) wraca do poprzedniej wersji, a
+  odrzuconą pomija, dopóki nie wyjdzie nowsza. Każda rozpoczęta instalacja
+  kończy się aktualizacją, powrotem albo „może nie działać” z poleceniem naprawy.
+- Przed instalacją Hubi zapisuje, z której wersji na którą przechodzi. Gdy
+  instalację przerwie restart hosta albo zabity proces, następne uruchomienie
+  zostawia nową wersję, jeśli działa, a w przeciwnym razie wraca do starej.
+- `back` cofa tylko wersję z ostatniej aktualizacji. Gdy w międzyczasie
+  zainstalowałeś ręcznie inną, odmawia.
 - Menu i `hubi list` pokazują linię `CODEX`: zakończoną aktualizację (przez
-  tydzień, z poleceniem powrotu), oczekiwanie, błąd, pominiętą wersję albo
+  tydzień od instalacji, z poleceniem powrotu; z dopiskiem, gdy klucza nie dało
+  się sprawdzić), oczekiwanie, przerwaną instalację, błąd, pominiętą wersję albo
   „może nie działać” z poleceniem naprawy, gdy nie udał się nawet powrót.
+  Noc, w której aktualizacja czeka na zamknięcie Codexa, nie jest błędem
+  usługi (kod 3, `SuccessExitStatus=3`).
 - Timer zapisuje PATH z chwili `timer on`, więc włączaj go z normalnej sesji
   SSH (tam są `npm`, `node` i `codex`).
 

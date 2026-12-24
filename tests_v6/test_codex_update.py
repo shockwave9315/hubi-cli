@@ -5,6 +5,7 @@ version, the installed one, versions whose install fails, versions that refuse
 Hubi's flags and versions whose binary lost check_for_update_on_startup."""
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import threading
@@ -105,7 +106,8 @@ class Update(Fake):
     def test_updates_and_checks_when_no_codex_runs(self):
         s = self.updater().update()
         self.assertEqual(s["result"], "updated")
-        self.assertEqual((s["from"], s["to"]), ("0.178.0", "0.180.0"))
+        self.assertEqual((s["last_update"]["from"], s["last_update"]["to"]), ("0.178.0", "0.180.0"))
+        self.assertNotIn("installing", s)
         self.assertEqual(self.installed(), "0.180.0")
         style, text = cu.summary(cu.read_state(self.c), now=self.clock[0])
         self.assertEqual(style, "ok")
@@ -140,13 +142,13 @@ class Update(Fake):
         self.assertEqual(s["result"], "rolled_back")
         self.assertEqual(self.installed(), "0.178.0")
         self.assertEqual(s["skipped"], ["0.180.0"])
-        self.assertIn("pominięta: 0.180.0", cu.summary(s)[1])
+        self.assertIn("pominięte: 0.180.0", cu.summary(s)[1])
 
     def test_version_refusing_hubis_flags_goes_back(self):
         self.set(bad="0.180.0")
         s = self.updater().update()
         self.assertEqual(s["result"], "rolled_back")
-        self.assertIn("refused Hubi's flags", s["detail"])
+        self.assertIn("odrzuca flagi Hubi", s["detail"])
         self.assertEqual(self.installed(), "0.178.0")
 
     def test_version_without_the_update_prompt_key_goes_back(self):
@@ -198,6 +200,105 @@ class Update(Fake):
         self.assertEqual(s["result"], "failed")
         self.assertEqual(cu.summary(s)[0], "warn")
 
+    # ---- review #20
+
+    def hanging(self, versions):
+        """run() whose npm install of these versions times out (after removing the old one, as a cut-off npm may)."""
+        def run(argv, **kw):
+            if "install" in argv and argv[-1].split("@")[-1] in versions:
+                (self.reg/"installed").unlink(missing_ok=True)
+                raise subprocess.TimeoutExpired(argv, kw.get("timeout", 0))
+            return subprocess.run(argv, **kw)
+        return cu.Updater(self.c, run=run, processes=lambda: list(self.running), now=lambda: self.clock[0], env=self.env)
+
+    def test_npm_timeout_goes_back_never_failed(self):
+        s = self.hanging({"0.180.0"}).update()
+        self.assertEqual(s["result"], "rolled_back")
+        self.assertIn("15 min", s["detail"])
+        self.assertEqual(s["skipped"], ["0.180.0"])
+        self.assertEqual(self.installed(), "0.178.0")
+
+    def test_timeout_on_the_way_back_is_broken_with_a_repair(self):
+        self.set(bad="0.180.0")
+        s = self.hanging({"0.178.0"}).update()
+        self.assertEqual(s["result"], "broken")
+        self.assertEqual(s["repair"], "npm install -g @openai/codex@0.178.0")
+        self.assertEqual(s["skipped"], ["0.180.0"])
+
+    def test_a_check_that_raises_counts_as_a_failed_check(self):
+        u = self.updater()
+        calls = []
+        def key_present():
+            calls.append(1)
+            if len(calls) == 1:
+                raise PermissionError(13, "Permission denied")
+            return True
+        u.key_present = key_present
+        s = u.update()
+        self.assertEqual(s["result"], "rolled_back")
+        self.assertIn("sprawdzenie nie powiodło się", s["detail"])
+
+    def test_install_cut_off_from_outside_is_undone_by_the_next_run(self):
+        cu.write_state(self.c, {"result": "installing", "detail": "0.178.0 → 0.180.0",
+                                "installing": {"from": "0.178.0", "to": "0.180.0", "at": self.clock[0]}})
+        (self.reg/"installed").unlink()                     # the host went down mid-npm
+        self.assertIn("przerwana", cu.summary(cu.read_state(self.c))[1])
+        s = self.updater().update()
+        self.assertEqual(s["result"], "rolled_back")
+        self.assertIn("instalacja przerwana", s["detail"])
+        self.assertEqual(self.installed(), "0.178.0")
+        self.assertNotIn("installing", s)
+
+    def test_install_cut_off_after_npm_finished_is_kept(self):
+        cu.write_state(self.c, {"result": "installing", "installing": {"from": "0.178.0", "to": "0.180.0", "at": 1}})
+        self.set(installed="0.180.0")
+        s = self.updater().update()
+        self.assertEqual(s["result"], "updated")
+        self.assertEqual(s["last_update"]["to"], "0.180.0")
+        self.assertEqual(self.installs(), [])
+
+    def test_cut_off_install_waits_while_codex_runs(self):
+        cu.write_state(self.c, {"result": "installing", "installing": {"from": "0.178.0", "to": "0.180.0", "at": 1}})
+        self.running = [7]
+        s = self.updater().update()
+        self.assertEqual(s["result"], "installing")
+        self.assertEqual(self.installs(), [])
+
+    def test_update_notice_lasts_a_week_through_quiet_nights(self):
+        self.updater().update()
+        self.clock[0] += 86400
+        self.assertEqual(self.updater().update()["result"], "current")
+        self.assertIn("0.178.0 → 0.180.0", cu.summary(cu.read_state(self.c), now=self.clock[0])[1])
+
+    def test_back_refuses_after_a_version_installed_by_hand(self):
+        self.updater().update()
+        self.set(installed="0.181.0")
+        with self.assertRaisesRegex(HubiError, "is not the last update 0.180.0"):
+            self.updater().back()
+        self.assertEqual(self.installed(), "0.181.0")
+        self.assertNotIn("0.180.0", cu.read_state(self.c).get("skipped", []))
+
+    def test_texts_for_the_owner_are_polish(self):
+        self.set(bad="0.180.0")
+        texts = [cu.summary(self.updater().update())[1]]
+        self.set(latest="0.181.0")
+        self.updater().update()
+        texts.append(cu.summary(self.updater().back())[1])
+        texts.append(cu.summary(cu.read_state(self.c))[1])
+        for text in texts:
+            for english in ("rejected", "back to", "returned by hand", "refused Hubi", "reports", "failed:", "waits"):   # codex's own stderr may stay English
+                self.assertNotIn(english, text)
+
+    def test_unchecked_key_is_said(self):
+        u = self.updater()
+        u.key_present = lambda: None
+        s = u.update()
+        self.assertEqual(s["result"], "updated")
+        self.assertFalse(s["last_update"]["key_checked"])
+        self.assertIn("nie sprawdzono", cu.summary(s, now=self.clock[0])[1])
+        checked = {**s, "last_update": {**s["last_update"], "key_checked": True}}
+        self.assertNotIn("nie sprawdzono", cu.summary(checked, now=self.clock[0])[1])
+
     def test_old_update_notice_disappears_after_a_week(self):
         self.updater().update()
         self.assertIsNone(cu.summary(cu.read_state(self.c), now=self.clock[0]+8*86400))
@@ -213,6 +314,19 @@ class Lock(Fake):
             s = self.updater().update(wait=.3)
             self.assertEqual(s["result"], "waiting")
             self.assertEqual(self.installs(), [])
+
+    def test_a_waiting_start_says_so_once(self):
+        notes = []
+        with cu.locked(self.c, exclusive=True, wait=1):
+            self.assertTrue(cu.installing(self.c))
+            with self.assertRaises(HubiError):
+                with cu.start_lock(self.c, wait=.5, on_wait=lambda: notes.append(cu.WAIT_NOTICE)):
+                    pass
+        self.assertEqual(notes, [cu.WAIT_NOTICE])
+        self.assertFalse(cu.installing(self.c))
+        with cu.start_lock(self.c, wait=1, on_wait=lambda: notes.append("x")):
+            pass
+        self.assertEqual(len(notes), 1)                      # a free lock says nothing
 
     def test_a_start_proceeds_as_soon_as_the_update_ends(self):
         started = []
@@ -248,6 +362,9 @@ class Processes(unittest.TestCase):
 
 
 class Timer(unittest.TestCase):
+    def test_waiting_night_is_not_a_failed_unit(self):
+        self.assertIn("SuccessExitStatus=3", cu.unit_texts("/x/hubi6", "/p", "/h")[0])
+
     def test_units_carry_the_owners_path_and_the_polish_clock(self):
         service, timer = cu.unit_texts("/home/u/.local/bin/hubi6", "/home/u/.npm-global/bin:/usr/bin", Path("/home/u"))
         self.assertIn("Environment=PATH=/home/u/.npm-global/bin:/usr/bin", service)

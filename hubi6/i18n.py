@@ -221,6 +221,7 @@ TEMPLATES = (
     ("Creation requires Linger=yes; run loginctl enable-linger {user}", "Uruchamianie wymaga Linger=yes; wykonaj: loginctl enable-linger {user}"),
     ("Agent executable unavailable: {name}", "Brak programu agenta: {name}"),
     ("Program unavailable: {name}", "Brak programu: {name}"),
+    ("Installed Codex {now} is not the last update {new}; not going back", "Zainstalowany Codex {now} to nie wersja z ostatniej aktualizacji ({new}); nie cofam"),
     ("npm did not report the newest Codex version: {detail}", "npm nie podał najnowszej wersji Codexa: {detail}"),
     ("Start acknowledgement timed out; workload remains inspectable: {ident}", "Nie doczekano potwierdzenia startu; sesję można obejrzeć: {ident}"),
     ("Moved workspace already has a workload: {ident}; stop it before starting here", "Przeniesiony workspace ma już sesję: {ident}; zatrzymaj ją przed startem tutaj"),

@@ -17,6 +17,12 @@ npm at a quiet moment (a nightly user timer or `hubi codex-update now`):
 - on failure back to the previous version, which is then skipped until a newer
   one is published; `hubi codex-update back` does the same by hand.
 
+Once npm has started, every path ends as updated, rolled_back or broken (with a
+repair command): a timeout or an error counts as a failure, never as "failed".
+Before npm the state says "installing" with from/to, so an install cut short
+from outside (a host restart, a killed process) is finished or undone by the
+next run. State texts are Polish: the menu and `hubi list` show them.
+
 Results go to a state file the menu and `hubi list` show, not only the journal.
 """
 import contextlib
@@ -50,8 +56,10 @@ def lock_path(c):
 
 
 @contextlib.contextmanager
-def locked(c, *, exclusive, wait):
-    """Exclusive for an update, shared for a Codex start. Raises after `wait` seconds."""
+def locked(c, *, exclusive, wait, on_wait=None):
+    """Exclusive for an update, shared for a Codex start. Raises after `wait` seconds.
+
+    on_wait() is called once if the lock is not free at the first try."""
     c.state_base.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(lock_path(c), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
@@ -63,6 +71,9 @@ def locked(c, *, exclusive, wait):
             except OSError as e:
                 if e.errno not in (errno.EAGAIN, errno.EACCES):
                     raise
+                if on_wait:
+                    on_wait()
+                    on_wait = None
                 if time.monotonic() >= end:
                     raise HubiError("Codex update in progress; try again in a minute" if not exclusive
                                     else "Another Codex update or start holds the lock")
@@ -72,9 +83,21 @@ def locked(c, *, exclusive, wait):
         os.close(fd)
 
 
-def start_lock(c, wait=900):
+def start_lock(c, wait=900, on_wait=None):
     """What Hubi's Codex start holds until the agent has started."""
-    return locked(c, exclusive=False, wait=wait)
+    return locked(c, exclusive=False, wait=wait, on_wait=on_wait)
+
+
+WAIT_NOTICE = "Trwa aktualizacja Codexa, czekam (najwyżej 15 min)…"
+
+
+def installing(c):
+    """Whether an update holds the lock now (for a start's progress text)."""
+    try:
+        with locked(c, exclusive=False, wait=0):
+            return False
+    except HubiError:
+        return True
 
 
 def read_state(c):
@@ -161,66 +184,105 @@ class Updater:
         return True
 
     def problem(self, version):
-        """Why the installed Codex is not usable as Hubi starts it, or None."""
-        now = self.installed()
-        if now != version:
-            return f"codex --version reports {now or 'nothing'}, expected {version}"
-        argv = list(self.c.agents["codex"])
+        """Why the installed Codex is not usable as Hubi starts it, or None. Never raises.
+
+        Sets self.key_checked: False when no Codex binary was found to search."""
+        self.key_checked = False
         try:
-            done = self.call(*argv, "--help", timeout=60)
-        except (HubiError, OSError, subprocess.TimeoutExpired) as e:
-            return f"codex did not start: {e}"
-        if done.returncode != 0:
-            return f"codex refused Hubi's flags ({' '.join(argv[1:])}): "+tail(done.stderr)
-        key = self.key_present()
+            now = self.installed()
+            if now != version:
+                return f"codex --version podaje {now or 'nic'} zamiast {version}"
+            argv = list(self.c.agents["codex"])
+            try:
+                done = self.call(*argv, "--help", timeout=60)
+            except (HubiError, OSError, subprocess.TimeoutExpired) as e:
+                return f"codex się nie uruchomił: {failure_text(e)}"
+            if done.returncode != 0:
+                return f"codex odrzuca flagi Hubi ({' '.join(argv[1:])}): "+tail(done.stderr)
+            key = self.key_present()
+        except Exception as e:  # noqa: BLE001 - any failure of the check is a failed check
+            return f"sprawdzenie nie powiodło się: {failure_text(e)}"
         if key is False:
-            return "check_for_update_on_startup is gone from the Codex binary: its update prompt would be back"
+            return "w Codexie nie ma już check_for_update_on_startup: wróciłoby okno aktualizacji przy starcie"
+        self.key_checked = key is True
         return None
 
     def install(self, version):
-        done = self.call("npm", "install", "-g", f"{PACKAGE}@{version}", timeout=900)
-        return None if done.returncode == 0 else "npm install failed: "+tail(done.stderr)
+        """None, or why npm did not install this version. Never raises."""
+        try:
+            done = self.call("npm", "install", "-g", f"{PACKAGE}@{version}", timeout=900)
+        except subprocess.TimeoutExpired:
+            return "npm install przekroczył 15 min"
+        except (HubiError, OSError) as e:
+            return "npm install: "+failure_text(e)
+        return None if done.returncode == 0 else "npm install nie powiódł się: "+tail(done.stderr)
+
+    def try_version(self, version):
+        """Install and check one version: None when it works, else why not. Never raises."""
+        return self.install(version) or self.problem(version)
 
     # ---- actions
 
     def update(self, *, wait=5):
         """Install the newest Codex if it is safe now. Returns the saved state."""
         state = read_state(self.c)
-        skipped = list(state.get("skipped", []))
         state.update(checked=self.now())
         try:
+            if state.get("result") == "installing":
+                return self.resume_interrupted(state, wait)
             current = self.installed()
             latest = self.latest()
             state["available"] = latest
             if current == latest:
-                return self.save(state, result="current", detail=f"Codex {current} is the newest")
-            if latest in skipped:
-                return self.save(state, result="skipped", detail=f"{latest} was rejected; waiting for a newer version")
+                return self.save(state, result="current", detail=f"Codex {current} jest najnowszy")
+            if latest in state.get("skipped", []):
+                return self.save(state, result="skipped", detail=f"{latest} odrzucona; czekam na nowszą")
+            waiting = dict(result="waiting", detail=f"{current or '?'} → {latest}")
             if self.processes():
-                return self.save(state, result="waiting", detail=f"{current} → {latest} waits until no Codex runs")
+                return self.save(state, **waiting)
             try:
                 lock = locked(self.c, exclusive=True, wait=wait)
                 lock.__enter__()
             except HubiError:                         # a Codex start is under way
-                return self.save(state, result="waiting", detail=f"{current} → {latest} waits until no Codex runs")
+                return self.save(state, **waiting)
             try:
-                running = self.processes()            # again, under the lock, just before npm
-                if running:
-                    return self.save(state, result="waiting", detail=f"{current} → {latest} waits until no Codex runs")
-                failure = self.install(latest) or self.problem(latest)
-                if failure is None:
-                    return self.save(state, result="updated", detail=f"{current} → {latest}",
-                                     **{"from": current, "to": latest, "at": self.now()})
-                return self.go_back(state, current, latest, failure)
+                if self.processes():                  # again, under the lock, just before npm
+                    return self.save(state, **waiting)
+                # From here on every path ends updated, rolled_back or broken.
+                state = self.save(state, result="installing", detail=f"{current or '?'} → {latest}",
+                                  installing={"from": current, "to": latest, "at": self.now()})
+                return self.finish(state, current, latest, self.try_version(latest))
             finally:
                 lock.__exit__(None, None, None)
         except (HubiError, OSError, subprocess.TimeoutExpired) as e:
-            return self.save(state, result="failed", detail=str(e))
+            return self.save(state, result="failed", detail=failure_text(e))
+
+    def resume_interrupted(self, state, wait):
+        """An install that ended without a result (restart, killed): keep it if it works, else go back."""
+        job = state.get("installing") or {}
+        old, new = job.get("from"), job.get("to")
+        if self.processes():
+            return self.save(state, detail=f"przerwana instalacja {old or '?'} → {new or '?'} czeka na zamknięcie Codexa")
+        with locked(self.c, exclusive=True, wait=wait):
+            if self.processes():
+                return self.save(state, detail=f"przerwana instalacja {old or '?'} → {new or '?'} czeka na zamknięcie Codexa")
+            failure = self.problem(new) if new else "nie wiadomo, którą wersję instalowano"
+            if failure is None:
+                return self.finish(state, old, new, None)
+            return self.go_back(state, old, new, "instalacja przerwana; "+failure)
+
+    def finish(self, state, old, new, failure):
+        state = {k: v for k, v in state.items() if k != "installing"}
+        if failure is None:
+            done = {"from": old, "to": new, "at": self.now(), "key_checked": getattr(self, "key_checked", False)}
+            return self.save(state, result="updated", detail=f"{old or '?'} → {new}", last_update=done)
+        return self.go_back(state, old, new, failure)
 
     def back(self, *, wait=5):
         """Return to the version before the last update and skip the one that came."""
         state = read_state(self.c)
-        old, new = state.get("from"), state.get("to")
+        last = state.get("last_update") or {}
+        old, new = last.get("from"), last.get("to")
         if not old or not new:
             raise HubiError("No earlier Codex version recorded; nothing to go back to")
         if self.processes():
@@ -228,18 +290,24 @@ class Updater:
         with locked(self.c, exclusive=True, wait=wait):
             if self.processes():
                 raise HubiError("Codex is running; close every Codex session first")
-            return self.go_back(state, old, new, "returned by hand")
+            now = self.installed()
+            if now != new:
+                raise HubiError(f"Installed Codex {now or 'none'} is not the last update {new}; not going back")
+            state = self.save(state, result="installing", detail=f"powrót {new} → {old}",
+                              installing={"from": new, "to": old, "at": self.now()})
+            return self.go_back({k: v for k, v in state.items() if k != "installing"}, old, new, "cofnięta ręcznie")
 
     def go_back(self, state, old, new, why):
-        skipped = sorted(set(state.get("skipped", []))|{new})
+        state = {k: v for k, v in state.items() if k != "installing"}
+        skipped = sorted(set(state.get("skipped", []))|({new} if new else set()))
         if not old:
-            return self.save(state, result="broken", detail=f"{new}: {why}; no earlier version known", skipped=skipped,
-                             repair=f"npm install -g {PACKAGE}")
-        failure = self.install(old) or self.problem(old)
+            return self.save(state, result="broken", detail=f"{new or '?'} odrzucona ({why}); poprzednia wersja nieznana",
+                             skipped=skipped, repair=f"npm install -g {PACKAGE}")
+        failure = self.try_version(old)
         if failure is None:
-            return self.save(state, result="rolled_back", detail=f"{new} rejected ({why}); back to {old}",
-                             skipped=skipped, **{"from": None, "to": old, "at": self.now()})
-        return self.save(state, result="broken", detail=f"{new} rejected ({why}); going back to {old} failed: {failure}",
+            return self.save(state, result="rolled_back", detail=f"{new} odrzucona ({why}); wrócił {old}",
+                             skipped=skipped, last_update=None)
+        return self.save(state, result="broken", detail=f"{new} odrzucona ({why}); powrót do {old} nie powiódł się: {failure}",
                          skipped=skipped, repair=f"npm install -g {PACKAGE}@{old}")
 
     def save(self, state, **changes):
@@ -249,9 +317,20 @@ class Updater:
         return state
 
 
+def failure_text(e):
+    """A failure in Polish where Hubi has the wording."""
+    if isinstance(e, subprocess.TimeoutExpired):
+        return f"przekroczony czas ({int(e.timeout)} s)"
+    try:
+        from .i18n import pl
+        return pl(str(e))
+    except Exception:  # noqa: BLE001 - a display detail
+        return str(e)
+
+
 def tail(text, limit=300):
     text = " ".join((text or "").split())
-    return text[-limit:] if text else "no message"
+    return text[-limit:] if text else "bez komunikatu"
 
 
 def summary(state, now=None):
@@ -260,16 +339,20 @@ def summary(state, now=None):
     result, detail = state.get("result"), state.get("detail", "")
     if result == "broken":
         return "bad", f"Codex może NIE DZIAŁAĆ: {detail}. Napraw: {state.get('repair', 'npm install -g '+PACKAGE)}"
+    if result == "installing":
+        return "warn", f"aktualizacja {detail} trwa albo została przerwana; dokończy ją następne uruchomienie"
     if result == "rolled_back":
-        return "warn", f"{detail}; pominięta: {', '.join(state.get('skipped', []))}"
+        return "warn", f"{detail}; pominięte: {', '.join(state.get('skipped', []))}"
     if result == "failed":
         return "warn", f"aktualizacja nie powiodła się: {detail}"
     if result == "waiting":
-        return "warn", f"aktualizacja {detail.split(' waits')[0]} czeka na zamknięcie Codexa"
+        return "warn", f"aktualizacja {detail} czeka na zamknięcie Codexa"
+    last = state.get("last_update") or {}
+    if last.get("to") and now-float(last.get("at") or 0) < SHOW_UPDATED_FOR:
+        unchecked = "" if last.get("key_checked") else "; klucza check_for_update_on_startup nie sprawdzono"
+        return "ok", f"zaktualizowany {last.get('from') or '?'} → {last['to']} ({when(last.get('at'))}){unchecked}; powrót: hubi codex-update back"
     if result == "skipped":
         return "muted", f"pominięta {state.get('available', '?')} (odrzucona); czeka na nowszą"
-    if result == "updated" and now-float(state.get("at") or 0) < SHOW_UPDATED_FOR:
-        return "ok", f"zaktualizowany {state.get('from')} → {state.get('to')} ({when(state.get('at'))}); powrót: hubi codex-update back"
     return None
 
 
@@ -290,6 +373,8 @@ Description=Hubi: Codex update while no Codex runs
 
 [Service]
 Type=oneshot
+# 3 = waiting for every Codex to close: a normal night, not a failure.
+SuccessExitStatus=3
 Environment=HOME={home}
 Environment=PATH={path}
 ExecStart={hubi} codex-update auto
