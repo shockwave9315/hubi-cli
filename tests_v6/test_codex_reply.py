@@ -345,6 +345,23 @@ class Deliver(Fixture):
         self.tick()
         self.assertEqual((self.sent, self.open()), ([], []))
 
+    def test_news_that_arrived_late_is_not_the_answer(self):
+        for trouble in (Pasted("x"), KeyboardInterrupt()):
+            message, request = self.ask()
+            n = request["number"]
+            self.codex(event("task_started", "t1")+user(message)+event("turn_aborted", "t1"))
+            self.trouble = trouble
+            with contextlib.suppress(KeyboardInterrupt):
+                self.tick()                                              # "interrupted" is typed, its end unknown
+            self.trouble = None
+            self.transcript.write_text(cr.delivered_mark(n)+" … przerwana\n")     # the owner pressed Enter
+            self.codex(turn("t2", "dokończ", answer="Raport "+cr.answer_mark(n)))
+            self.tick()
+            self.assertIn("odpowiedział", self.sent[-1][3])
+            self.assertIn(n, self.sent[-1][3])
+            self.assertEqual(self.open(), [])
+        self.assertEqual(len(self.sent), 2)
+
     def test_two_askers_in_one_turn(self):
         first, a = self.ask()
         second, b = self.ask("A to?", {**ENV, "HUBI6_NAME": "drugi"})

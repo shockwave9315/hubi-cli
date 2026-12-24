@@ -295,7 +295,7 @@ def step(app, r, live, said, now, tell, typed):
                 "dokończy to zlecenie. Nie wysyłaj go ponownie bez pytania właściciela.")
     else:
         return
-    problem = deliver(app, live, r, line, typed, now)
+    problem = deliver(app, live, r, news or "answer", line, typed, now)
     if problem is None:
         said.append(f"{name}: wiadomość dla {asker} dostarczona ({r['number']})")
         if not news:
@@ -355,8 +355,11 @@ def answered(c, r, name, found):
 ELSEWHERE = "ta sesja ma już inną rozmowę niż ta, która pytała"
 
 
-def deliver(app, live, r, line, typed, now):
-    """None when the line is in the conversation that asked, else why not (Polish, for the owner)."""
+def deliver(app, live, r, what, line, typed, now):
+    """None when the line is in the conversation that asked, else why not (Polish, for the owner).
+
+    what: "answer" or the kind of news. A try whose end is unknown vouches only
+    for its own kind: news that arrived late is not the answer."""
     to = r["from"]
     w = live.get(key_id(to["kind"], to["repo"], to["instance"]))
     if not w:
@@ -367,14 +370,14 @@ def deliver(app, live, r, line, typed, now):
     if conversation != to["conversation"]:
         return ELSEWHERE
     mark = delivered_mark(r["number"])
-    if r.get("sending") and holds(app.conversation_file(w, conversation), mark, r["sending"]["size"]):
+    if r.get("sending") and r["sending"]["what"] == what and holds(app.conversation_file(w, conversation), mark, r["sending"]["size"]):
         return None                                     # the last try did arrive
     if to["kind"] == "claude" and app.claude_statuses([w]).get(w.record.id) == "waiting":
         return "sesja stoi na oknie wyboru"
     if now()-typed(w) < QUIET:
         return "właśnie w niej piszesz"
     before = r.get("sending")
-    r["sending"] = {"at": now(), "size": size(app.conversation_file(w, conversation))}
+    r["sending"] = {"what": what, "at": now(), "size": size(app.conversation_file(w, conversation))}
     save(app.c, r)
     try:
         app.send(to["kind"], to["repo"], to["instance"], f"{mark} {line}", ready=claude_empty if to["kind"] == "claude" else input_empty)
