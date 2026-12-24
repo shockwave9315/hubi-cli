@@ -150,12 +150,13 @@ class Hook(unittest.TestCase):
 
     def test_parent_or_grandparent_through_a_shell(self):
         proc = self.home/"proc"
-        for pid, parent in ((100, 50), (50, 40), (40, 1), (60, 1)):
+        for pid, parent in ((100, 50), (50, 40), (40, 30), (30, 1), (60, 1)):
             (proc/str(pid)).mkdir(parents=True)
             (proc/str(pid)/"stat").write_text(f"{pid} (a b) S {parent} 1 1 0\n")    # a space in the name, as "(sh -c)"
         self.assertTrue(started_by_hubi({"HUBI6_PID": "50"}, 100, proc))
         self.assertTrue(started_by_hubi({"HUBI6_PID": "40"}, 100, proc))
         self.assertFalse(started_by_hubi({"HUBI6_PID": "60"}, 100, proc))
+        self.assertFalse(started_by_hubi({"HUBI6_PID": "30"}, 100, proc))     # great-grandparent: not ours
         self.assertFalse(started_by_hubi({"HUBI6_PID": "1"}, 100, proc))
         self.assertFalse(started_by_hubi({}, 100, proc))
 

@@ -62,13 +62,14 @@ def parent_of(pid, proc="/proc"):
 def started_by_hubi(env, pid=None, proc="/proc"):
     """Whether this hook runs under the Claude process Hubi started.
 
-    Claude may run the hook through a shell, so the parent or the grandparent."""
+    Claude may run the hook through a shell, so the parent or the grandparent,
+    never further: a /fork copy may be a grandchild of the original's daemon."""
     try:
         claude = int(env.get("HUBI6_PID", ""))
     except ValueError:
         return False
     pid = os.getpid() if pid is None else pid
-    for _ in range(3):
+    for _ in range(2):
         pid = parent_of(pid, proc)
         if pid <= 1:
             return False
