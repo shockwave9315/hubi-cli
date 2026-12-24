@@ -225,7 +225,7 @@ def run(app):
                 home = app.git.home()
             except HubiError:
                 home = None
-            rows = ["Hubi v6   runtime: "+snapshot.runtime_health, ""]
+            rows = ["Hubi v7   runtime: "+snapshot.runtime_health, ""]
             choices = []
             if screen == "main":
                 choices = snapshot.repos
