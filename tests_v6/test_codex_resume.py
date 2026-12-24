@@ -237,6 +237,12 @@ class Tick(unittest.TestCase):
             self.tick()
         self.assertEqual(self.sent, [])
 
+    def test_the_push_shares_the_refusal_note_with_the_sessions(self):
+        with mock.patch.object(cr.notify, "load", return_value="ustawienia") as load, mock.patch.object(cr.notify, "send") as send:
+            cr.push(self.app.c, "x")
+        load.assert_called_once_with(self.base, self.base)
+        send.assert_called_once_with("ustawienia", "Hubi: Codex", "x")
+
     def test_summary(self):
         self.assertIsNone(cr.summary(self.app.c))
         timer = cr.units(self.app.c)[1]

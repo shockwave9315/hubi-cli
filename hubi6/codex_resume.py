@@ -274,7 +274,7 @@ def guarded(app, w):
 
 def push(c, text):
     with contextlib.suppress(notify.NotifyError, OSError):
-        settings = notify.load(c.config_base)
+        settings = notify.load(c.config_base, c.state_base)
         if settings:
             notify.send(settings, "Hubi: Codex", text)
 
