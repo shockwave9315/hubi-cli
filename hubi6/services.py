@@ -2,6 +2,7 @@ import os
 import hashlib
 import json
 import re
+import shlex
 from pathlib import Path
 import shutil
 import sys
@@ -12,7 +13,7 @@ from .adapters.git import Git, health, pin_workspace
 from .adapters.process import Runner
 from .adapters.systemd import Systemd
 from .adapters.tmux import Tmux
-from .core.model import UUID, HubiError, Record, RepoHealth, State, Unavailable, actions, key_id, phase_transition
+from .core.model import UUID, HubiError, Record, RepoHealth, State, Unavailable, actions, display_name, key_id, phase_transition
 from .inventory import build
 from .storage import Store, atomic_json
 
@@ -279,6 +280,10 @@ class App:
                 # Claude. Its ID comes later; if Codex ends before Hubi notes it
                 # (/exit, a crash), resume shows the list, never an older one.
                 self.store.unbind_conversation(key)
+            if kind == "claude":
+                # Before the conversation flags, which stay last.
+                base = len(self.c.agents[kind])
+                argv[base:base] = self.claude_identity(ref.path, instance, key, s.workloads)
             self.git.validate(ref)  # immediately before creation, under the identity lock
             # Garbage-collect only journals with proven absence of both objects,
             # under this exact lifecycle lock. Reads merely hide such journals.
@@ -325,6 +330,34 @@ class App:
                     raise HubiError(f"Workload startup failed; inspect {r.id}")
                 time.sleep(0.025)
             raise HubiError(f"Start acknowledgement timed out; workload remains inspectable: {r.id}")
+
+    def claude_identity(self, repo, instance, key, workloads):
+        """Claude Code flags that give a Hubi session its name, role hook and Remote Control.
+
+        The name is the address other sessions use with SendMessage, so two live
+        sessions may never share it: repo "a" with name "b-c" and repo "a-b" with
+        name "c" both make "a-b-c". The flags survive Claude's own in-place
+        restart (tested on 2.1.357 -> 2.1.358): --settings stays in its argv and
+        the name stays in the transcript."""
+        from .role_hook import session_name
+        name = session_name(repo, display_name(instance), self.c.home)
+        flags = []
+        if self.c.claude_names or self.c.claude_remote_control:
+            for w in workloads:
+                old = w.record
+                if (old.kind == "claude" and old.key != key and w.state not in (State.STOPPED,) and
+                        session_name(old.repo.path, display_name(old.instance), self.c.home) == name):
+                    raise HubiError(f"Claude session name {name} is taken by {old.repo.path} ({display_name(old.instance)}); choose another session name")
+        if self.c.claude_names:
+            flags += ["--name", name]
+        if self.c.claude_role_hook:
+            hook = Path(__file__).with_name("role_hook.py").resolve()
+            command = shlex.join([sys.executable, str(hook)])
+            flags += ["--settings", json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}},
+                                               separators=(",", ":"))]
+        if self.c.claude_remote_control:
+            flags += ["--remote-control", name]
+        return flags
 
     def transcript_exists(self, conversation):
         """Whether Claude has written this conversation (it does so on the first message)."""

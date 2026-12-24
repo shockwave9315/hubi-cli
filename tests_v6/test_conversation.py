@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import time
 from types import SimpleNamespace
@@ -357,6 +358,57 @@ class ConversationRuntimeTests(unittest.TestCase):
             self.app.start("claude", str(self.path), "primary", True)
         args, _ = self.run_agent()
         self.assertEqual(self.saved(), args[-1])
+
+    # Claude Code's session name and role hook (v7, stage 1)
+
+    def test_claude_gets_its_hubi_name_and_the_role_hook_before_the_conversation_flags(self):
+        args, env = self.run_agent(instance="master")
+        name = self.path.name+"-master"
+        self.assertEqual(args[args.index("--name")+1], name)
+        settings = json.loads(args[args.index("--settings")+1])
+        command = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        self.assertTrue(command.endswith("role_hook.py"), command)
+        self.assertNotIn("--remote-control", args)
+        self.assertLess(args.index("--settings"), args.index("--session-id"))
+        self.assertEqual(args[-2], "--session-id")
+        # The hook the session would run prints its address and rules.
+        out = subprocess.run(command, shell=True, input='{"source":"clear"}', capture_output=True, text=True,
+                             env={**env, "CLAUDE_CODE_ENTRYPOINT": "cli"}, check=True).stdout
+        self.assertIn("„"+name+"”", out)
+
+    def test_resume_renames_to_the_hubi_name(self):
+        first, _ = self.run_agent()
+        (self.projects/(first[-1]+".jsonl")).write_text("{}\n")
+        args, _ = self.run_agent(resume=True)
+        self.assertEqual(args[-2:], ["--resume", first[-1]])
+        self.assertEqual(args[args.index("--name")+1], self.path.name+"-1")
+
+    def test_two_live_sessions_never_share_a_claude_name(self):
+        a = repo("nm-a")
+        ab = repo("nm-a-b")
+        r = self.app.start("claude", str(a), "b-c")
+        try:
+            with self.assertRaisesRegex(HubiError, "Claude session name nm-a-b-c is taken"):
+                self.app.start("claude", str(ab), "c")
+            # A Codex session of the same name is not a Claude address.
+            self.app.stop(self.app.start("codex", str(ab), "c").id)
+        finally:
+            self.app.stop(r.id)
+        self.app.stop(self.app.start("claude", str(ab), "c").id)   # free once the first one stopped
+
+    def test_claude_flags_can_be_turned_off_and_remote_control_on(self):
+        conf = Path.home()/".config/hubi6/config.toml"
+        saved = conf.read_text()
+        try:
+            conf.write_text(saved+"\n[claude]\nnames = false\nrole_hook = false\nremote_control = true\n")
+            self.app = App(Config.load())
+            args, _ = self.run_agent(instance="rc")
+            self.assertNotIn("--name", args)
+            self.assertNotIn("--settings", args)
+            self.assertEqual(args[args.index("--remote-control")+1], self.path.name+"-rc")
+        finally:
+            conf.write_text(saved)
+            self.app = App(Config.load())
 
 
 if __name__ == "__main__":

@@ -37,6 +37,8 @@ EXACT = {
     "Repository is unavailable": "Repozytorium jest niedostępne",
     "Repository escapes repo root": "Repozytorium wychodzi poza katalog repozytoriów",
     # home workspace (work outside any repository)
+    "Unknown claude configuration keys": "Nieznane klucze w sekcji [claude] konfiguracji (dozwolone: names, role_hook, remote_control)",
+    "Invalid claude configuration": "Nieprawidłowa sekcja [claude]: names, role_hook i remote_control to true albo false",
     "Home workspace is disabled in the configuration": "Katalog domowy (bez repo) jest wyłączony w konfiguracji: home_workspace",
     "Home workspace is unavailable": "Katalog domowy (bez repo) jest niedostępny",
     "Home workspace is not a directory": "Katalog domowy (bez repo) nie jest katalogiem",
@@ -215,6 +217,8 @@ TEMPLATES = (
     ("Unverified scope {name}; no destructive action allowed", "Niezweryfikowany scope {name}; żadna destrukcyjna akcja nie jest dozwolona"),
     ("Creation requires Linger=yes; run loginctl enable-linger {user}", "Uruchamianie wymaga Linger=yes; wykonaj: loginctl enable-linger {user}"),
     ("Agent executable unavailable: {name}", "Brak programu agenta: {name}"),
+    ("Claude session name {name} is taken by {path} ({other}); choose another session name",
+     "Nazwa sesji Claude {name} jest już zajęta przez {path} (sesja {other}); wybierz inną nazwę sesji"),
     ("Start acknowledgement timed out; workload remains inspectable: {ident}", "Nie doczekano potwierdzenia startu; sesję można obejrzeć: {ident}"),
     ("Moved workspace already has a workload: {ident}; stop it before starting here", "Przeniesiony workspace ma już sesję: {ident}; zatrzymaj ją przed startem tutaj"),
     ("Workload EXITED: {ident}; stop/reconcile it before creating a new generation", "Sesja zakończona: {ident}; usuń ją przed uruchomieniem nowej"),
