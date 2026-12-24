@@ -45,7 +45,7 @@ unit = "praca-codex-watchdog"
 # other Claude sessions write to it with SendMessage.
 names = true
 # SessionStart hook: rules for talking, the role card
-# ~/.config/hubi6/roles/<repo>/<session name>.md and DECYZJE.md, after every
+# ~/.config/hubi6/roles/<repo>/<session name>.md and _DECYZJE.md, after every
 # start, resume, /clear, compaction and fork.
 role_hook = true
 # Remote Control: the session on claude.ai/code and in the Claude app. Its

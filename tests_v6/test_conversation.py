@@ -180,14 +180,14 @@ class ConversationRuntimeTests(unittest.TestCase):
         shutil.rmtree(Path.home()/".claude/sessions", ignore_errors=True)
         shutil.rmtree(Path.home()/".codex", ignore_errors=True)
 
-    def run_agent(self, kind="claude", instance="primary", resume=False):
-        """Start, read the agent's argv and env from its marker, stop. Returns (argv tail, env)."""
+    def run_agent(self, kind="claude", instance="primary", resume=False, marker=False):
+        """Start, read the agent's argv and env from its marker, stop. Returns (argv tail, env[, marker])."""
         before = set(self.path.glob(".agent-*"))
         r = self.app.start(kind, str(self.path), instance, resume)
-        marker = wait_for(lambda: next(iter(set(self.path.glob(".agent-*"))-before), None))
-        data = json.loads(wait_for(lambda: marker.read_text()))
+        path = wait_for(lambda: next(iter(set(self.path.glob(".agent-*"))-before), None))
+        data = json.loads(wait_for(lambda: path.read_text()))
         self.app.stop(r.id)
-        return data["argv"][1:], data["env"]
+        return (data["argv"][1:], data["env"], {**data, "pid": int(path.name.split("-")[1])}) if marker else (data["argv"][1:], data["env"])
 
     def saved(self, instance="primary", kind="claude"):
         return self.app.store.conversation(key_id(kind, str(self.path), instance))
@@ -362,19 +362,33 @@ class ConversationRuntimeTests(unittest.TestCase):
     # Claude Code's session name and role hook (v7, stage 1)
 
     def test_claude_gets_its_hubi_name_and_the_role_hook_before_the_conversation_flags(self):
-        args, env = self.run_agent(instance="master")
+        roles = Path.home()/".config/hubi6/roles"/self.path.name
+        roles.mkdir(parents=True, exist_ok=True)
+        (roles/"master.md").write_text("KARTA MASTERA\n")
+        try:
+            args, env, data = self.run_agent(instance="master", marker=True)
+        finally:
+            shutil.rmtree(roles.parent)
         name = self.path.name+"-master"
         self.assertEqual(args[args.index("--name")+1], name)
         settings = json.loads(args[args.index("--settings")+1])
         command = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        self.assertTrue(command.endswith("role_hook.py"), command)
+        self.assertIn(" -I ", command)
+        self.assertTrue(command.endswith("role_hook.py --roles "+str(roles.parent)), command)
         self.assertNotIn("--remote-control", args)
         self.assertLess(args.index("--settings"), args.index("--session-id"))
         self.assertEqual(args[-2], "--session-id")
-        # The hook the session would run prints its address and rules.
-        out = subprocess.run(command, shell=True, input='{"source":"clear"}', capture_output=True, text=True,
+        # The worker's pid is the agent's (exec), so the agent's own hook gets the card,
+        # at startup and after compaction, through a shell as Claude runs it.
+        self.assertEqual(env["HUBI6_PID"], str(data["pid"]))
+        for source in ("startup", "compact"):
+            self.assertIn("„"+name+"”", data["hook"][source])
+            self.assertIn("KARTA MASTERA", data["hook"][source], source)
+        # The same command from another process (a /fork copy) is told it is a copy.
+        out = subprocess.run(command, shell=True, input='{"source":"compact"}', capture_output=True, text=True,
                              env={**env, "CLAUDE_CODE_ENTRYPOINT": "cli"}, check=True).stdout
-        self.assertIn("„"+name+"”", out)
+        self.assertIn("kopią", out)
+        self.assertNotIn("KARTA MASTERA", out)
 
     def test_resume_renames_to_the_hubi_name(self):
         first, _ = self.run_agent()
@@ -395,6 +409,25 @@ class ConversationRuntimeTests(unittest.TestCase):
         finally:
             self.app.stop(r.id)
         self.app.stop(self.app.start("claude", str(ab), "c").id)   # free once the first one stopped
+        # Review #19 3: two simultaneous starts of the same finished name; exactly one wins.
+        import threading
+        results = {}
+        def go(path, name):
+            try:
+                results[name] = self.app.start("claude", str(path), name)
+            except HubiError as e:
+                results[name] = e
+        for _ in range(3):
+            threads = [threading.Thread(target=go, args=(a, "b-c")), threading.Thread(target=go, args=(ab, "c"))]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            started = [r for r in results.values() if not isinstance(r, Exception)]
+            self.assertEqual(len(started), 1, results)
+            for r in started:
+                self.app.stop(r.id)
+            results.clear()
 
     def test_claude_flags_can_be_turned_off_and_remote_control_on(self):
         conf = Path.home()/".config/hubi6/config.toml"

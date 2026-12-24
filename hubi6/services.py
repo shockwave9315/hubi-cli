@@ -1,3 +1,4 @@
+import contextlib
 import os
 import hashlib
 import json
@@ -219,7 +220,15 @@ class App:
         mask = launcher_umask()
         ref = pin_workspace(ref)
         workspace_lock = hashlib.sha256(f"{kind}:{instance}:{ref.workspace_id}:{ref.device}:{ref.inode}".encode()).hexdigest()[:20]
-        with self.store.lock(workspace_lock), self.store.lock(key):
+        # Two Claude sessions of different repositories can make the same name
+        # ("a"+"b-c", "a-b"+"c"); the name's own lock, held until the record is
+        # saved, keeps two simultaneous starts from both taking it.
+        name_lock = contextlib.nullcontext()
+        if kind == "claude":
+            from .role_hook import session_name
+            name = session_name(ref.path, display_name(instance), self.c.home)
+            name_lock = self.store.lock(hashlib.sha256(("claude-name:"+name).encode()).hexdigest()[:20])
+        with self.store.lock(workspace_lock), name_lock, self.store.lock(key):
             s = self.preflight()
             for w in s.workloads:
                 old = w.record
@@ -352,7 +361,9 @@ class App:
             flags += ["--name", name]
         if self.c.claude_role_hook:
             hook = Path(__file__).with_name("role_hook.py").resolve()
-            command = shlex.join([sys.executable, str(hook)])
+            # -I: nothing from the session's directory or PYTHONPATH; the roles
+            # folder as an argument, since XDG_CONFIG_HOME does not reach the session.
+            command = shlex.join([sys.executable, "-I", str(hook), "--roles", str(self.c.config_base/"roles")])
             flags += ["--settings", json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}},
                                                separators=(",", ":"))]
         if self.c.claude_remote_control:

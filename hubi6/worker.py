@@ -74,6 +74,9 @@ def main():
     # The session's own name, so it can tell others how to reach it:
     # `hubi send $HUBI6_TYPE $HUBI6_REPO $HUBI6_NAME`.
     env["HUBI6_TYPE"], env["HUBI6_REPO"], env["HUBI6_NAME"] = r.kind, r.repo.path, display_name(r.instance)
+    # exec keeps this pid, so it is the agent's: the Claude role hook gives the
+    # role card only under this process, never to a /fork copy of it.
+    env["HUBI6_PID"] = str(os.getpid())
     if r.kind == "terminal":
         env["HUBI_NOAUTO"] = "1"
     env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
