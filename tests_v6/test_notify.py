@@ -120,18 +120,16 @@ class Send(unittest.TestCase):
 
 
 class Present(unittest.TestCase):
-    def tmux(self, activity):
+    def tmux(self, out):
         def run(argv, **kw):
             self.assertIn("-N", argv)
-            return SimpleNamespace(stdout="41 inna\n42 moja sesja\n" if "list-panes" in argv else
-                                   (activity if argv[argv.index("-t")+1] == "=moja sesja" else "9999999999\n"))
+            return SimpleNamespace(stdout=out)
         return run
 
     def test_only_a_fresh_key_in_this_session_counts(self):
-        for activity, expected in (("1000\n1980\n", True), ("1950\n", False), ("1000\n", False), ("", False), ("śmieci", False)):
-            self.assertIs(notify.owner_present(ENV, now=2000, run=self.tmux(activity)), expected, activity)
-        self.assertFalse(notify.owner_present({**ENV, "HUBI6_PID": "7"}, now=2000, run=self.tmux("1999")))
-        self.assertFalse(notify.owner_present({}, now=2000, run=self.tmux("1999")))
+        for out, expected in (("41 100\n42 1980\n", True), ("41 1999\n42 1950\n", False), ("41 1999\n", False), ("", False), ("śmieci", False)):
+            self.assertIs(notify.owner_present(ENV, now=2000, run=self.tmux(out)), expected, out)
+        self.assertFalse(notify.owner_present({}, now=2000, run=self.tmux("42 1999\n")))
 
         def missing(*a, **k):
             raise FileNotFoundError("tmux")
@@ -225,6 +223,14 @@ class Hook(Case):
         self.setup_file()
         self.assertEqual(len(self.call(self.ask("A?"))+self.call(self.ask("B?"))), 2)
         self.assertEqual(self.call(self.ask("B?")), [])
+
+    def test_two_permissions_in_a_row_both_go(self):
+        self.setup_file()
+        self.assertEqual(len(self.call(PERMISSION)+self.call(PERMISSION)), 2)
+
+    def test_a_question_right_after_a_permission_goes(self):
+        self.setup_file()
+        self.assertEqual([t for _, t in self.call(PERMISSION)+self.call(ASK)], ["Claude czeka na Twoją zgodę", "Scalać?"])
 
     def test_the_second_event_retries_a_failed_first(self):
         self.setup_file()

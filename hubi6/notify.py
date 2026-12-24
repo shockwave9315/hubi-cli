@@ -32,7 +32,7 @@ PRESENT_SEC = 25        # hubi notify: typed in this session less than this ago,
 QUIET_SEC = 60          # a dialog: wait until no key came for this long, then push if it is still open
 HOOK_MAX_SEC = 840      # the hook gives up before Claude's own timeout for it (services: 900)
 PAIR_SEC = 15           # a question raises PreToolUse and, 6 s later, a permission_prompt (Claude Code 2.1.358)
-SAME_SEC = 60           # the same text from one session this soon is the same matter
+SAME_SEC = 60           # the same question from one session this soon is the same matter
 TOPIC = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -145,7 +145,10 @@ def who(env, copy=False):
 
 
 def last_key(env, run=subprocess.run):
-    """When someone last typed in this very session, 0 when nobody did or it is unknown.
+    """When someone last typed in this very session (or entered it), 0 when it is unknown.
+
+    session_activity moves with keys, not with output, and unlike a client's
+    own time it stays after the owner detached.
 
     A session does not have TMUX in its environment; its pane is the one whose
     process is HUBI6_PID (the worker execs the agent). Read-only, -N: never
@@ -153,17 +156,13 @@ def last_key(env, run=subprocess.run):
     tmux = ["tmux", "-N", "-S", f"/run/user/{os.getuid()}/hubi6/tmux.sock"]
     clean_env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
 
-    def ask(*args):
-        return run([*tmux, *args], capture_output=True, text=True, timeout=3, env=clean_env).stdout
-
     pid = env.get("HUBI6_PID", "")
     if not pid.isdecimal():
         return 0
     try:
-        panes = dict(line.split(" ", 1) for line in ask("list-panes", "-a", "-F", "#{pane_pid} #{session_name}").splitlines())
-        if pid not in panes:
-            return 0
-        return max((int(x) for x in ask("list-clients", "-t", "="+panes[pid], "-F", "#{client_activity}").split()), default=0)
+        out = run([*tmux, "list-panes", "-a", "-F", "#{pane_pid} #{session_activity}"],
+                  capture_output=True, text=True, timeout=3, env=clean_env).stdout
+        return int(dict(line.split(" ", 1) for line in out.splitlines()).get(pid, 0))
     except (OSError, ValueError, subprocess.SubprocessError):
         return 0
 
@@ -207,10 +206,13 @@ def deliver_once(folder, label, kind, text, asked, deliver):
         fcntl.flock(f, fcntl.LOCK_EX)
         try:
             last = json.loads(f.read())
-            gap, last_kind, last_text = abs(asked-last["asked"]), last["kind"], last["text"]
+            gap, last_kind, last_text = asked-last["asked"], last["kind"], last["text"]
         except (ValueError, KeyError, TypeError):
             gap, last_kind, last_text = float("inf"), "", ""
-        if (gap < SAME_SEC and text == last_text) or (gap < PAIR_SEC and {kind, last_kind} == {"question", "permission"}):
+        # A permission's text is always the same, so it says nothing about being the same matter.
+        same = kind != "permission" and text == last_text and abs(gap) < SAME_SEC
+        echo = (last_kind, kind) == ("question", "permission") and 0 <= gap < PAIR_SEC
+        if same or echo:
             return False
         deliver()
         f.seek(0)
