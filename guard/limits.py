@@ -121,15 +121,21 @@ def probe():
         return "status=error reason=spawn"
     try:
         deadline = time.monotonic() + TIMEOUT
-        rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                   "params": {"clientInfo": {"name": "praca-watchdog", "version": "1"}}})
+        try:
+            rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                       "params": {"clientInfo": {"name": "praca-watchdog", "version": "1"}}})
+        except OSError:                       # app-server already gone (EPIPE): same as EOF
+            return "status=error reason=init-eof"
         _, err = read_response(proc, 1, deadline)
         if err:
             return f"status=error reason=init-{err}"
-        proc.stdin.write(b'{"jsonrpc":"2.0","method":"initialized"}\n')
-        proc.stdin.flush()
-        rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read",
-                   "params": {"excludeResetCreditDetails": True}})
+        try:
+            proc.stdin.write(b'{"jsonrpc":"2.0","method":"initialized"}\n')
+            proc.stdin.flush()
+            rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read",
+                       "params": {"excludeResetCreditDetails": True}})
+        except OSError:
+            return "status=error reason=read-eof"
         result, err = read_response(proc, 2, deadline)
         if err:
             return f"status=error reason=read-{err}"

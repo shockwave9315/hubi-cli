@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 from hubi6 import guard as G
 from tests_v6.support import LAB
@@ -120,3 +121,39 @@ class GuardOwnTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LimitsBrokenPipe(unittest.TestCase):
+    """limits.py: an app-server that is gone before the first request (EPIPE) is init-eof, not a traceback."""
+
+    def load(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("guard_limits", SRC/"limits.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def fake(self, fail_at):
+        class Pipe:
+            writes = 0
+            def write(self, data):
+                Pipe.writes += 1
+                if Pipe.writes >= fail_at:
+                    raise BrokenPipeError(32, "Broken pipe")
+            def flush(self):
+                pass
+            def close(self):
+                pass
+        r, w = os.pipe()
+        os.write(w, b'{"jsonrpc":"2.0","id":1,"result":{}}\n')
+        os.close(w)
+        out = os.fdopen(r, "rb")
+        return lambda *a, **k: type("P", (), {"stdin": Pipe(), "stdout": out, "pid": 2**22+12345,
+                                              "wait": lambda self, timeout=None: 0})()
+
+    def test_epipe_on_the_first_or_a_later_request(self):
+        limits = self.load()
+        for fail_at, reason in ((1, "init-eof"), (2, "read-eof")):
+            with unittest.mock.patch.object(limits.subprocess, "Popen", self.fake(fail_at)), \
+                 unittest.mock.patch.object(limits.os, "killpg", lambda *a: None):
+                self.assertEqual(limits.probe(), f"status=error reason={reason}")

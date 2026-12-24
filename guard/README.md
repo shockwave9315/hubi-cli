@@ -129,6 +129,7 @@ Testy nic nie wysyłają do prawdziwych paneli i kończą się wierszem `PASS=�
 
 ## Wersje
 
+- `limits.py` (24.12.2026): app-server, który zniknie przed pierwszym zapytaniem (zamknięta rura, EPIPE), daje `status=error reason=init-eof` zamiast wyjątku. Strażnik i tak traktował to jako błąd odczytu (`probe-failed`); teraz powód jest właściwy.
 - **v4.10** (2.12.2026, obecna): stan RESUME_REQUESTED kończy się na RUNNING także wtedy, gdy Codex po «wznów» odbył krótką turę między obiegami i stoi bezczynny, a panel ruszył co najmniej `WD_RESUME_SEEN_SEC` (domyślnie 10 s) po wysłaniu (incydenty 1.12 i 2.12, strażnik utykał). Testy T88–T90.
 - **v4.9** (23.10.2026): `WD_REPORT_TO`; kontaktem może być nazwany Codex (np. reviewer `codex/praca/temp-rev`).
 - **v4.8** (22.10.2026): błąd „model at capacity” rozpoznawany na całym ostatnim wpisie nad polem wpisywania; wznów po błędzie, który nie wychodzi, daje jedno zgłoszenie. Kontaktem może być tylko Claude.
