@@ -207,6 +207,13 @@ class Tick(unittest.TestCase):
         self.tick()
         self.assertEqual([s[2] for s in self.sent], ["rev"])
 
+    def test_a_codex_without_a_known_file_does_not_stop_the_others(self):
+        self.codex("rev", stop("t9"))
+        self.answer = OK
+        self.app.codex_file = lambda w: None if w.record.instance == "wykonawca" else str(self.files["rev"])
+        self.tick()
+        self.assertEqual([s[2] for s in self.sent], ["rev"])
+
     def test_repeated_stops_slow_down(self):
         self.answer = OK
         for n in range(1, 7):

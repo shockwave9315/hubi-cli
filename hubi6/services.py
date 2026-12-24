@@ -482,7 +482,10 @@ class App:
     def codex_saved_file(self, w):
         """The file of the conversation Hubi resumed this Codex in, or None: Codex may
         open it only at the first message. A new conversation drops the binding at its start."""
-        conversation = self.store.conversation(w.record.key)
+        try:
+            conversation = self.store.conversation(w.record.key)
+        except HubiError:
+            return None                                # one damaged binding must not end the look at every Codex
         found = list((self.c.home/".codex/sessions").glob(f"*/*/*/rollout-*-{conversation}.jsonl")) if conversation else []
         return str(found[0]) if len(found) == 1 else None
 

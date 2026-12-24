@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from hubi6.core.model import State
+from hubi6.core.model import HubiError, State
 from hubi6.services import App
 
 
@@ -57,6 +57,28 @@ class Capture(unittest.TestCase):
     def test_a_newer_binding_wins(self):
         self.assertEqual(self.capture(time.time()+5), [])
         self.assertEqual(self.capture(time.time()-5), ["stara"])
+
+
+class SavedFile(unittest.TestCase):
+    ID = "22222222-2222-4222-8222-222222222222"
+
+    def find(self, conversation, files=1):
+        with tempfile.TemporaryDirectory() as tmp:
+            for day in range(files):
+                folder = Path(tmp, ".codex/sessions/2026/12", str(day))
+                folder.mkdir(parents=True)
+                (folder/f"rollout-x-{self.ID}.jsonl").touch()
+            app = SimpleNamespace(c=SimpleNamespace(home=Path(tmp)), store=SimpleNamespace(conversation=conversation))
+            found = App.codex_saved_file(app, SimpleNamespace(record=SimpleNamespace(key="k")))
+            return found and Path(found).name
+
+    def test_the_bound_conversation_or_nothing(self):
+        def damaged(key):
+            raise HubiError("Saved conversation of this session is unreadable; start a new conversation")
+        self.assertEqual(self.find(lambda key: self.ID), f"rollout-x-{self.ID}.jsonl")
+        self.assertIsNone(self.find(lambda key: None))
+        self.assertIsNone(self.find(lambda key: self.ID, files=2))
+        self.assertIsNone(self.find(damaged))
 
 
 if __name__ == "__main__":
