@@ -185,6 +185,7 @@ class View:
     home: object = None       # RepoRow of the home workspace, None when disabled/unavailable
     frame: int = 0            # spinner frame, from the menu's own clock
     guard: object = None      # guard.Status, None when the guard cannot be read
+    codex_update: object = None   # (style, text) from codex_update.summary, None when quiet
 
 
 def places(view):
@@ -412,11 +413,12 @@ def frame_main(view, ui, width, height, glyphs):
     guard = guard_line(view.guard, width, glyphs)
     if guard is None:
         hints.remove((GUARD_KEY, "strażnik"))
+    update = update_line(view.codex_update, width, glyphs)
     if ui.autologin:
         hints.append(("x", "rozłącz"))
     bottom = [rule(width, glyphs)]+flow(hints, width)
     bottom += [[(" "+pad(banner, width-2)+" ", "confirm")]] if banner and not ui.message else message_lines(ui, width)
-    room = height-len(top)-len(bottom)-2-(guard is not None)   # two section titles and the guard
+    room = height-len(top)-len(bottom)-2-(guard is not None)-(update is not None)   # two section titles, guard, update
     keep_details = len(rows)+len(details)+len(repos) <= room
     if not keep_details:                           # busy agents keep theirs while space allows
         busy = {n: d for n, d in details.items() if shown[n].busy}
@@ -431,10 +433,20 @@ def frame_main(view, ui, width, height, glyphs):
         hidden = len(repos)-max(0, left-1)
         repos = repos[:max(0, left-1)]+[[(f"    {glyphs.more} i jeszcze {hidden} (", "muted"), ("r", "key"), (" = wszystkie)", "muted")]]
     section = [(" REPOZYTORIA", "section"), (f"  {len(view.repos)}", "muted")]
-    spare = height-len(bottom)-len(top)-2-len(body)-len(repos)-(guard is not None)
+    spare = height-len(bottom)-len(top)-2-len(body)-len(repos)-(guard is not None)-(update is not None)
     gap = [[""]] if spare >= 2 else []
-    lines = top+gap+[title]+body+gap+([guard] if guard is not None else [])+[section]+repos
+    lines = top+gap+[title]+body+gap+([guard] if guard is not None else [])+([update] if update is not None else [])+[section]+repos
     return lines[:max(0, height-len(bottom))]+bottom
+
+
+def update_line(state, width, glyphs):
+    """The Codex update in one main-screen line, only when there is something to say."""
+    if not state:
+        return None
+    style, text = state
+    mark = glyphs.ok if style in ("ok", "muted") else glyphs.bad
+    return [" ", ("  ", ""), " ", ("CODEX ", "section"), (mark+" ", style if style != "muted" else ""),
+            (clip(display(text), max(4, width-12)), style if style not in ("ok", "muted") else "")]
 
 
 def guard_style(status):
@@ -799,6 +811,7 @@ def tidied(done):
 class Menu:
     def __init__(self, app, reader, screen):
         self.app, self.reader, self.screen = app, reader, screen
+        app.notice = lambda text: None          # the busy line says it; stderr would tear the screen
         self.ui = Ui(autologin=bool(os.environ.get("HUBI_AUTOLOGIN")))
         self.theme = Theme(app.c.ui_color and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb")
         self.glyphs = UNICODE if app.c.ui_icons else ASCII
@@ -831,6 +844,8 @@ class Menu:
             self.view.guard = self.guard.status(remember=True)
         except (HubiError, OSError):
             self.view.guard = None
+        from .codex_update import read_state, summary as update_summary
+        self.view.codex_update = update_summary(read_state(self.app.c))
 
     def home(self):
         if self.view.home is None:
@@ -1008,7 +1023,9 @@ class Menu:
                 with self.busy("Usuwam poprzednią sesję"+self.glyphs.more):
                     self.app.stop(item.id, expected=item.generation)
         try:
-            with self.busy(f"Uruchamiam {label}"+self.glyphs.more):
+            from .codex_update import WAIT_NOTICE, installing
+            text = WAIT_NOTICE if kind == "codex" and installing(self.app.c) else f"Uruchamiam {label}"+self.glyphs.more
+            with self.busy(text):
                 record = self.app.start(kind, ref.path, instance, resume)
         except HubiError:
             # A start that died immediately stays inspectable: show it.
