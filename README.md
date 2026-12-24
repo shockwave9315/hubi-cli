@@ -239,8 +239,11 @@ rozmowę otwieraj osobną sesją Hubi, a do swojej wracaj przez `r` w Hubi.
 
 Hubi pamięta, które sesje mają działać: każdy start (z menu, `hubi claude …`,
 `hubi start …`) dopisuje sesję do listy, a `hubi stop` i zatrzymanie w menu ją
-usuwają. Sesja, której agent zakończył się sam (np. `/exit`), też z niej
-wypada, gdy Hubi to zobaczy (menu, `hubi list`, wznowienie).
+usuwają. Sesja zamknięta czysto od środka (agent przez `/exit` z kodem 0,
+terminal przez `exit`) też z niej wypada, gdy Hubi to zobaczy (menu,
+`hubi list`, wznowienie). Sesja, która padła albo została ubita, zostaje i
+wraca. Podczas wyłączania hosta lista się nie zmienia, choć systemd kończy
+wtedy wszystkie sesje.
 
 Po restarcie hosta usługa `hubi6-restore` (po serwerze tmux Hubi) uruchamia
 każdą sesję z listy, która nie działa: Claude i Codex w ich własnej rozmowie,
