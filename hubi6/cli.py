@@ -4,8 +4,9 @@ import errno
 import json
 import logging
 from logging.handlers import RotatingFileHandler
-import sys
 import os
+import subprocess
+import sys
 import traceback
 
 from . import __version__, autostart
@@ -71,14 +72,16 @@ def parser():
                    help=f"nazwa sesji (domyślnie: {DEFAULT_NAME})")
     c.add_argument("--json", action="store_true", help=as_json+", z gniazdem tmux")
     c = sub.add_parser("send", help="wyślij tekst do działającej sesji po nazwie (wklejenie + Enter)",
-                       epilog="Kody wyjścia: 0 = wysłano; 4 = tej sesji teraz nie ma, nie działa albo ktoś przewija jej panel, "
-                              "nic nie wysłano (ponów później); 2 = każdy inny błąd, np. nieznane repozytorium albo znaki "
+                       epilog="Kody wyjścia: 0 = wysłano; 4 = tej sesji teraz nie ma, nie działa, ktoś przewija jej panel albo w jej polu jest "
+                              "tekst lub okno wyboru, nic nie wysłano (ponów później); 2 = każdy inny błąd, np. nieznane repozytorium albo znaki "
                               "sterujące w treści. "+names)
     c.add_argument("type", choices=("codex", "claude", "terminal"), help="rodzaj sesji")
     c.add_argument("repo", help="nazwa albo ścieżka repozytorium; ~ = katalog domowy (bez repo)")
     c.add_argument("instance", nargs="?", default="primary", metavar="NAZWA",
                    help=f"nazwa sesji (domyślnie: {DEFAULT_NAME})")
     c.add_argument("-m", "--message", metavar="TEKST", help="treść; bez tej opcji czytana ze standardowego wejścia")
+    c.add_argument("--no-reply", action="store_true",
+                   help="do Codexa z sesji Hubi: nie czekaj na odpowiedź (bez tego wróci ona sama do sesji, która pyta)")
     c.add_argument("--no-enter", action="store_true", help="tylko wklej, bez naciskania Enter")
     c = sub.add_parser("notify", help="sygnał na telefon właściciela (ntfy), gdy sesja potrzebuje jego odpowiedzi",
                        epilog="Ustawienia: ~/.config/hubi6/ntfy.toml (url, topic), token opcjonalnie w ~/.config/hubi6/ntfy.token (0600). "
@@ -200,7 +203,7 @@ def execute(args):
         logger.setLevel(logging.DEBUG)
         logger.addHandler(handler)
     # Read-only commands never create state, config, logs, locks or runtime dirs.
-    # send writes nothing but its per-session lock and needs no log.
+    # send writes nothing but its per-session lock and, to Codex from a session, the open request (codex_reply); no log.
     if args.command not in ("list", "doctor", "inspect", "pane", "send"):
         app.c.prepare()
         handler = RotatingFileHandler(app.c.state_base/"hubi6.log", maxBytes=1048576, backupCount=3)
@@ -274,7 +277,23 @@ def execute(args):
             text = sys.stdin.read()
         else:
             text = args.message
-        app.send(args.type, args.repo, instance_of(args.instance), text, enter=not args.no_enter)
+        request = ready = None
+        if args.type == "codex" and not args.no_enter:
+            from . import codex_reply, codex_resume
+            ready = codex_resume.input_empty            # never submit the owner's draft, never choose in a dialog
+            if not args.no_reply:
+                text, request = codex_reply.ask(app, args.repo, instance_of(args.instance), text, os.environ)
+        if request:
+            codex_reply.note(app, request)              # before the message: a fast answer must find it
+        try:
+            app.send(args.type, args.repo, instance_of(args.instance), text, enter=not args.no_enter, ready=ready)
+        except HubiError as e:
+            from .services import Pasted
+            if request and not isinstance(e, Pasted):   # it did not arrive; anything else (a kill) leaves the request open
+                codex_reply.forget(app.c, request)
+            raise
+        if request:
+            print("Wysłano. Gdy Codex skończy, jego odpowiedź przyjdzie do tej sesji sama. Nie szukaj jej na jego ekranie ani w plikach.")
     elif args.command == "attach":
         return app.attach(args.id, args.mode)
     elif args.command == "guard":
@@ -304,15 +323,26 @@ def execute(args):
 
 def codex_resume(app, args):
     from . import codex_resume as cr
+    from . import codex_reply
     if args.action == "tick":
-        for line in cr.tick(app):
-            logging.getLogger("hubi6").info("codex-resume: %s", line)
-            print(line)
+        failed = None
+        for step in (cr.tick, codex_reply.tick):        # trouble in one never stops the other
+            try:
+                for line in step(app):
+                    logging.getLogger("hubi6").info("codex-resume: %s", line)
+                    print(line)
+            except (HubiError, OSError, subprocess.SubprocessError) as e:
+                failed = e
+        if failed:
+            raise failed
         return 0
     if args.action in ("on", "off"):
         cr.switch(app, args.action == "on")
     line = cr.summary(app.c)
     print("Wznawianie Codexa po limicie: "+(line[1] if line else "wyłączone"))
+    waiting = len(codex_reply.requests(app.c))
+    print("Odpowiedzi Codexa do sesji, które pytały: "+(f"wracają same, w toku: {waiting}" if line else
+          "nie wracają same"+(f", czeka: {waiting}" if waiting else "")))
     return 0
 
 

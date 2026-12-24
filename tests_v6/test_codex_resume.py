@@ -272,6 +272,13 @@ class InputEmpty(unittest.TestCase):
         self.assertTrue(self.empty(f"{E}[1m› {E}[0mzrób CP5", "", "■ You’ve hit your usage limit.", "", HINT, "", FOOTER))
         self.assertTrue(self.empty("", f"{E}[1m›{E}[0m ", "", FOOTER))
 
+    def test_the_frame_codex_draws_around_the_field(self):
+        rule = f"{E}[38;5;244m"+"─"*60
+        field = f"{E}[1m{E}[39m›{E}[0m {E}[2mAsk Codex to do anything{E}[0m"
+        self.assertTrue(self.empty("• Working (4m 02s)", "", rule, field, rule, FOOTER))
+        self.assertFalse(self.empty(rule, f"{E}[1m›{E}[0m szkic", rule, FOOTER))
+        self.assertFalse(self.empty(rule, field, "─ Wybierz", FOOTER))
+
     def test_a_draft(self):
         self.assertFalse(self.empty("", f"{E}[1m›{E}[0m usuń katalog", "", FOOTER, x=14))
         self.assertFalse(self.empty("", f"{E}[1m›{E}[0m usuń katalog", "", FOOTER))          # the cursor moved back

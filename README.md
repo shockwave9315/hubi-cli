@@ -347,7 +347,29 @@ echo "$raport" | hubi send codex praca      # treść ze standardowego wejścia
 `hubi send` za każdym razem sam ustala, gdzie sesja jest teraz, wkleja tekst
 jako jedną wiadomość i naciska Enter (`--no-enter` tylko wkleja). Restart
 odbiorcy niczego więc nie psuje. Kod wyjścia 4 znaczy, że tej sesji teraz nie
-ma albo nie działa (można ponowić później), a 2 to każdy inny błąd.
+ma, nie działa albo nie przyjmie wiadomości (okno wyboru, a w Codexie także
+zaczęty tekst); nic nie wysłano, można ponowić później. 2 to każdy inny błąd.
+
+Odpowiedź Codexa wraca sama. Gdy sesja Hubi napisze do Codexa przez
+`hubi send codex …`, wiadomość dostaje numer zlecenia, a Hubi zapamiętuje, kto
+pytał i w której rozmowie. Gdy Codex skończy, Hubi w ciągu około minuty zapisuje
+jego całą końcową odpowiedź do pliku (`~/.local/state/hubi6/replies/`, 7 dni) i
+wpisuje pytającej sesji jedną linię ze ścieżką. Robi to ten sam timer co
+`hubi codex-resume on`; gdy jest wyłączony, Codex dostaje w wiadomości gotowe
+polecenie do odesłania.
+
+- Postój na limicie nie kończy zlecenia, Codex rusza dalej sam. Gdy przerwiesz
+  jego pracę, pytający się o tym dowie, a odpowiedź dostanie tylko wtedy, gdy
+  Codex dokończy to zlecenie. Twoja własna rozmowa z Codexem nigdzie nie trafia.
+- Linia trafia tylko do rozmowy, która pytała. Po `/clear` albo w nowej sesji o
+  tej samej nazwie Hubi nic nie wpisuje, tylko raz daje Ci znać, gdzie jest plik.
+- Hubi wpisuje ją tylko w puste pole, nigdy w zaczęty tekst ani w okno
+  wyboru, i nie wtedy, gdy właśnie w tej sesji piszesz. Próbuje co minutę, a po
+  10 minutach daje raz znać przez ntfy, jeśli jest ustawione.
+- Gdy wiadomość nie weszła do rozmowy Codexa, pytający też się o tym dowie.
+- `--no-reply` wysyła bez zlecenia. Wiadomości spoza sesji Hubi i z kopii
+  `/fork` też go nie dostają.
+- Ile odpowiedzi jest w toku, pokazuje `hubi codex-resume`.
 
 Każda sesja zna swoją nazwę ze zmiennych `HUBI6_TYPE`, `HUBI6_REPO` i
 `HUBI6_NAME`, więc agent może napisać innym, jak mu odpowiedzieć:
