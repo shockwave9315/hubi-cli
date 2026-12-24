@@ -23,6 +23,8 @@
 # v4.9 (układ weekendowy 23.10): WD_REPORT_TO, czyli adres, który teksty „wznów” podają Codexowi
 # dla zgłoszeń, STOP i linii gotowości (np. reviewer codex/praca/temp-rev). Domyślnie to <Claude>,
 # a teksty są wtedy takie jak w v4.8. Linia pauzy z LIMIT-5 i zgłoszenia strażnika dalej idą do <Claude>.
+# v4.10 (incydenty 1.12 i 2.12): krótka tura po «wznów» (skończona przed kolejnym obiegiem) też potwierdza
+# wznowienie: Codex bezczynny, a ostatni ruch w panelu co najmniej RESUME_SEEN_SEC po wysłaniu wznów.
 # Instrukcja: README.md w tym katalogu.
 #
 #   watchdog.sh <CP> <Codex> <Claude>     np. watchdog.sh CP17 codex/praca claude/praca
@@ -43,6 +45,7 @@ RESUME_CONFIRM_MIN=${WD_RESUME_CONFIRM_MIN:-10} # zgłoś, gdy Codex nie ruszył
 REPAUSE_MAX=${WD_REPAUSE_MAX:-3}     # v4.1: najwyżej tyle ponownych pauz na jedno okno 5 h, potem tylko zgłoszenie
 BAR_RE=${WD_BAR_RE:-'\([0-9][^()]* to interrupt\)'}  # v4.3: pasek pracy Codexa, np. "Working (5s • esc to interrupt)"
 ACTIVE_SEC=${WD_ACTIVE_SEC:-30}      # wyjście w panelu w ciągu tylu sekund = Codex pracuje
+RESUME_SEEN_SEC=${WD_RESUME_SEEN_SEC:-10}  # v4.10: ruch w panelu tyle s po wysłaniu «wznów» = tura się odbyła
 CAP_RE=${WD_CAP_RE:-'^■[^[:alnum:]]{0,8}Selected model is at capacity'}  # v4.7: błąd Codexa, który przerywa turę
 CAP_RETRY_MIN=${WD_CAP_RETRY_MIN:-5} # v4.7: po tym błędzie wznów najwyżej co tyle minut
 CAP_MAX=${WD_CAP_MAX:-3}             # v4.7: po tylu wznowieniach bez skutku jedno zgłoszenie do Claude
@@ -544,6 +547,9 @@ while :; do
         STATE=RUNNING IDLE=0; save; log "wznowienie potwierdzone: Codex pracuje"
       elif [[ $SCR == cap ]]; then   # v4.7: po wznów od razu błąd capacity
         cap_resume
+      elif [[ $SCR == idle ]] && age=$(activity_age) && (( $(now) - age >= RESUMED_AT + RESUME_SEEN_SEC )); then
+        # v4.10: krótka tura skończyła się między obiegami (pasek niewidziany), panel ruszył po wznów
+        STATE=RUNNING IDLE=0; save; log "wznowienie potwierdzone: Codex odbył turę po wznów (ruch w panelu $(( $(now) - age - RESUMED_AT )) s po wysłaniu)"
       elif (( $(now) - RESUMED_AT >= RESUME_CONFIRM_SEC )); then
         # Bez ponawiania i bez wyjścia z powodu bezczynności: strażnik zostaje na posterunku,
         # aż Codex ruszy (np. po ręcznym wznowieniu), albo do MAX_HOURS / pliku stop.

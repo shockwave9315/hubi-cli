@@ -845,6 +845,26 @@ check "T87 wznów: do reviewera temp-rev" [ "$(to "$CODEX" 'CP17 wznów (od.*Do 
 checknot "T87 nic do Claude" grep -q 'claude praca' "$D/dryrun.out"
 check "T87 brak zapytań o panel Claude" bash -c "! grep -q '^claude ' '$D/pane.calls'"
 
+# --- v4.10: krótka tura po wznów, skończona między obiegami (incydenty 1.12 i 2.12)
+rq() { printf 'CP=CP17\nSTATE=RESUME_REQUESTED\nPAUSE_WINDOW=%s\nPAUSE_SENT_AT=%s\nRESUMED_AT=%s\nWEEK_SENT=\nNOTIFIED=\n' $((N-200)) $((N-9000)) "$1" > "$D/state.${CODEX#%}"; }
+echo "== T88 RESUME_REQUESTED, paska nie było, panel ruszył 50 s po wznów i stoi → RUNNING"
+new t88; N=$(date +%s); rq $((N-100)); echo $((N-50)) > "$D/screen.activity"
+for _ in 1 2 3; do add "$(okl 95 $((N+18000)) 60)|idle"; done
+run 3 WD_RESUME_CONFIRM_SEC=1
+c() { st RUNNING && grep -q 'odbył turę po wznów' "$D/log" && [ "$(toclaude 'nie ruszył')" = 0 ] && [ "$(tocodex '.')" = 0 ]; }
+check "T88 wznowienie potwierdzone bez paska, bez zgłoszenia i bez wiadomości" c
+echo "== T89 RESUME_REQUESTED, ostatni ruch tuż po wysłaniu wznów (samo wklejenie) → dalej czeka"
+new t89; N=$(date +%s); rq $((N-60)); echo $((N-58)) > "$D/screen.activity"
+for _ in 1 2 3; do add "$(okl 95 $((N+18000)) 60)|idle"; done
+run 3 WD_RESUME_CONFIRM_SEC=1
+c() { st RESUME_REQUESTED && [ "$(toclaude 'nie ruszył')" = 1 ]; }
+check "T89 bez potwierdzenia, jedno zgłoszenie" c
+echo "== T90 RESUME_REQUESTED, ruch po wznów, ale limit 5 h niski → LIMIT-5 ma pierwszeństwo"
+new t90; N=$(date +%s); rq $((N-60)); echo $((N-20)) > "$D/screen.activity"
+add "$(okl 3 $((N+18000)) 60)|idle"
+run 1
+check "T90 LIMIT-5 wysłany" [ "$(tocodex 'LIMIT-5 (od')" = 1 ]
+
 echo "== T42 złe nazwy → kod 2"
 t42() { env WD_DIR="$T/t42" WD_MAX_POLLS=1 WD_POLL=0 WD_PANE_CMD=false WD_DRYRUN=1 bash "$WD" CP17 "$1" "$2" 2>/dev/null; [ $? = 2 ]; }
 check "T42 odrzucone: Claude w miejscu Codexa" t42 claude/praca claude/praca

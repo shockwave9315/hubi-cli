@@ -9,7 +9,7 @@
 set -euo pipefail
 SRC=$(cd "$(dirname "$0")" && pwd)
 DEST=${1:-${WD_DIR:-$HOME/.cache/praca/codex-watchdog}}
-FILES=(watchdog.v4.sh watchdog.v48.sh watchdog.v49.sh watchdog.sh limits.py reset_credit.py README.md)
+FILES=(watchdog.v4.sh watchdog.v48.sh watchdog.v49.sh watchdog.v410.sh watchdog.sh limits.py reset_credit.py README.md)
 
 conflicts=() own=()
 same() {   # 0 = plik może zostać: taki sam, własny README albo watchdog.sh = jedna z zachowanych wersji

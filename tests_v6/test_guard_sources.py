@@ -15,7 +15,7 @@ from tests_v6.support import LAB
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT/"guard"
-FILES = ["README.md", "limits.py", "reset_credit.py", "watchdog.sh", "watchdog.v4.sh", "watchdog.v48.sh", "watchdog.v49.sh"]
+FILES = ["README.md", "limits.py", "reset_credit.py", "watchdog.sh", "watchdog.v4.sh", "watchdog.v48.sh", "watchdog.v49.sh", "watchdog.v410.sh"]
 
 
 def install(dest, src=SRC):
@@ -33,8 +33,8 @@ class GuardSourceTests(unittest.TestCase):
         for name in FILES+["install.sh", "tests/run.sh"]:
             self.assertTrue((SRC/name).is_file(), name)
         # Hubi names the running version by the kept file identical to watchdog.sh.
-        self.assertEqual((SRC/"watchdog.sh").read_bytes(), (SRC/"watchdog.v49.sh").read_bytes())
-        for name in ["install.sh", "watchdog.sh", "watchdog.v4.sh", "watchdog.v48.sh", "watchdog.v49.sh", "tests/run.sh"]:
+        self.assertEqual((SRC/"watchdog.sh").read_bytes(), (SRC/"watchdog.v410.sh").read_bytes())
+        for name in ["install.sh", "watchdog.sh", "watchdog.v4.sh", "watchdog.v48.sh", "watchdog.v49.sh", "watchdog.v410.sh", "tests/run.sh"]:
             self.assertTrue(os.access(SRC/name, os.X_OK), name)
             subprocess.run(["bash", "-n", str(SRC/name)], check=True)
         for name in ["limits.py", "reset_credit.py"]:
@@ -43,15 +43,16 @@ class GuardSourceTests(unittest.TestCase):
     def test_install_copies_every_file_once(self):
         p = install(self.dest)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("skopiowano 7 z 7", p.stdout)
-        self.assertEqual(sorted(f.name for f in self.dest.iterdir()), FILES)   # no temp file left behind
+        self.assertIn("skopiowano 8 z 8", p.stdout)
+        self.assertEqual(sorted(f.name for f in self.dest.iterdir()), sorted(FILES))   # no temp file left behind
         for name in FILES:
             self.assertEqual((self.dest/name).read_bytes(), (SRC/name).read_bytes(), name)
         self.assertTrue(os.access(self.dest/"watchdog.sh", os.X_OK))
         p = install(self.dest)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("skopiowano 0 z 7", p.stdout)
+        self.assertIn("skopiowano 0 z 8", p.stdout)
         self.assertEqual(G.version_label(self.dest/"watchdog.v49.sh"), "v4.9")
+        self.assertEqual(G.version_label(self.dest/"watchdog.v410.sh"), "v4.10")
 
     def test_install_never_overwrites_another_file(self):
         self.dest.mkdir()
@@ -76,7 +77,7 @@ class GuardSourceTests(unittest.TestCase):
         (self.dest/"README.md").write_text("notatki właściciela\n")
         p = install(self.dest)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("skopiowano 6 z 7", p.stdout)
+        self.assertIn("skopiowano 7 z 8", p.stdout)
         self.assertIn("zostawiono: README.md (własny)", p.stdout)
         self.assertEqual((self.dest/"README.md").read_text(), "notatki właściciela\n")
 
@@ -105,7 +106,7 @@ class GuardSourceTests(unittest.TestCase):
         (src/"limits.py").chmod(0o644)
         p = install(self.dest, src)                      # the next run finishes the job
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(sorted(f.name for f in self.dest.iterdir()), FILES)
+        self.assertEqual(sorted(f.name for f in self.dest.iterdir()), sorted(FILES))
 
 
 @unittest.skipUnless(LAB, "the guard's own tests use tmux; they run only in the lab UID")
