@@ -118,8 +118,8 @@ def parser():
     s.add_argument("version", nargs="?", metavar="WERSJA", help="np. v4.8")
     c = sub.add_parser("restore", help="sesje wracają po restarcie hosta: lista, wznowienie teraz, włącz/wyłącz",
                        description="Hubi pamięta sesje, które mają działać (start dopisuje, hubi stop usuwa). "
-                                   "Po restarcie hosta usługa hubi6-restore uruchamia każdą z nich w jej rozmowie. "
-                                   "Włączaj (on) z własnej powłoki: sesje dostaną jej PATH.")
+                                   "Po restarcie hosta usługa hubi6-restore uruchamia każdą z nich w jej rozmowie, "
+                                   "z PATH Twojej powłoki logowania.")
     c.add_argument("action", nargs="?", default="status", choices=["status", "now", "on", "off"],
                    help="status (domyślnie), now = wznów teraz brakujące, on/off = po restarcie hosta")
     c = sub.add_parser("github", help="repozytoria na GitHubie")
