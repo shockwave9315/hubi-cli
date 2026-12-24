@@ -462,7 +462,9 @@ class ConversationRuntimeTests(unittest.TestCase):
             subprocess.run(["systemctl", "--user", "stop", r.scope], check=False)
         self.app.tmux.command("kill-server")
         wait_for(lambda: self.app.snapshot().runtime_health == "OK" and self.app.snapshot().server_pid != old)
-        self.assertEqual({self.app.find(r.id).state for r in live}, {State.STOPPED})
+        # After a restart Hubi hides records with neither a scope nor a tmux session.
+        gone = {w.record.key: w.state for w in self.app.snapshot().workloads}
+        self.assertFalse({gone.get(r.key) for r in live} & {State.RUNNING, State.ATTACHED}, gone)
         before = set(self.path.glob(".agent-*"))
         started, failed = autostart.restore(self.app, pause=0, say=lambda _: None)
         self.assertEqual((len(started), failed), (3, []))
