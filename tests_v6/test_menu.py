@@ -162,6 +162,9 @@ class RenderTests(unittest.TestCase):
             "guard-stopped": menu.frame_guard(replace(view, guard=guard_status(False, "WEEKLY_STOP")),
                                               menu.Ui(screen="guard"), width, height, g),
             "guard-unread": menu.frame_guard(view, menu.Ui(screen="guard"), width, height, g),
+            "main-update": menu.frame_main(replace(view, guard=guard_status(), codex_update=(
+                "bad", "Codex może NIE DZIAŁAĆ: 0.180.0 rejected; going back to 0.178.0 failed. Napraw: npm install -g @openai/codex@0.178.0")),
+                menu.Ui(), width, height, g),
         }
 
     def test_no_frame_wraps_or_overflows_at_any_size(self):
@@ -181,6 +184,15 @@ class RenderTests(unittest.TestCase):
         for english in ("RUNNING", "ATTACHED", "EXITED", "Choice", "workloads", "back", "primary"):
             self.assertNotIn(english, text)
         self.assertNotIn("Claude Code", text)        # a generic agent title is noise, not information
+
+    def test_codex_update_line_only_when_there_is_something_to_say(self):
+        frames = self.frames(100, 30)
+        main = "\n".join(menu.render(frames["main-update"], menu.Theme(False), 100))
+        self.assertIn("CODEX", main)
+        self.assertIn("NIE DZIAŁAĆ", main)
+        self.assertLess(main.index("STRAŻNIK"), main.index("CODEX ✗") if "CODEX ✗" in main else main.index("NIE DZIAŁAĆ"))
+        self.assertLess(main.index("NIE DZIAŁAĆ"), main.index("REPOZYTORIA"))
+        self.assertNotIn("NIE DZIAŁAĆ", "\n".join(menu.render(frames["main-guard"], menu.Theme(False), 100)))
 
     def test_guard_line_and_screen(self):
         frames = self.frames(100, 30)
