@@ -97,7 +97,8 @@ class Hook(unittest.TestCase):
         # Review #19 2: SessionStart after a subagent's compaction carries agent_id.
         (self.roles/"master.md").write_text("Jesteś masterem.\n")
         self.assertEqual(self.text("compact", event={"agent_id": "a1", "agent_type": "general-purpose"}), "")
-        self.assertEqual(self.text("startup", event={"agent_type": "Explore"}), "")
+        # agent_type alone: a main session started with --agent keeps its role (review #19 a).
+        self.assertIn("Jesteś masterem", self.text("startup", event={"agent_type": "reviewer"}))
 
     def test_decisions_file_cannot_be_a_session_card(self):
         # Review #19 4: a session may be called DECYZJE; names never start with "_".

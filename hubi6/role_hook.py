@@ -16,7 +16,8 @@ Claude's in-place restart keeps it. A /fork copy or a session moved to the
 background is another process with the same HUBI6_* environment: it is told it
 is a copy at every event, not only the "fork" one, or a compacted copy of the
 master would read "you are the master" again. Subagent events (agent_id) get
-nothing: a subagent is not the session.
+nothing: a subagent is not the session. agent_type alone does not count: a main
+session started with --agent has it too.
 
 Run as: python3 -I role_hook.py --roles <dir>. Hubi passes the roles folder it
 uses itself, because XDG_CONFIG_HOME does not reach the session.
@@ -115,7 +116,8 @@ def build(event, env, roles, original=None):
     name, repo = env.get("HUBI6_NAME"), env.get("HUBI6_REPO")
     if not name or not repo or env.get("CLAUDE_CODE_ENTRYPOINT", "cli") != "cli":
         return ""
-    if event.get("agent_id") or event.get("agent_type"):
+    if event.get("agent_id"):
+        # Only a subagent has agent_id; agent_type alone also marks a main session run with --agent.
         return ""
     key = role_key(repo, env.get("HOME"))
     me = f"{key}-{name}"
@@ -160,7 +162,7 @@ def main(argv=None, stdin=sys.stdin, stdout=sys.stdout, env=None, original=None)
     except Exception:  # noqa: BLE001 - a broken role file must never stop a session from starting
         try:
             me = f"{role_key(env['HUBI6_REPO'], env.get('HOME'))}-{env['HUBI6_NAME']}"
-            if env.get("CLAUDE_CODE_ENTRYPOINT", "cli") != "cli" or event.get("agent_id") or event.get("agent_type"):
+            if env.get("CLAUDE_CODE_ENTRYPOINT", "cli") != "cli" or event.get("agent_id"):
                 text = ""
             elif event.get("source") == "fork" or not (started_by_hubi(env) if original is None else original):
                 text = copy_text(me)
