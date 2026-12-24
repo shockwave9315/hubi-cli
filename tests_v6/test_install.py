@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import unittest
 
+from hubi6 import __version__
 from tests_v6.support import LAB, bootstrap, repo
 from tests_v6.test_runtime import Client, wait_for
 
@@ -114,7 +115,7 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(fallback.read_bytes(),backup) # symlink target must never be overwritten
             wait_for(lambda:app.runtime_snapshot().runtime_health=='OK')
             result=run(str(bin_dir/'hubi'),'--version')
-            self.assertEqual(result.stdout.strip(),'Hubi 6.0.0')
+            self.assertEqual(result.stdout.strip(),'Hubi '+__version__)
             result=run(str(bin_dir/'hubi6'),'doctor','--json')
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(json.loads(result.stdout)['status'],'PASS')
