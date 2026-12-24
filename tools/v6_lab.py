@@ -38,6 +38,20 @@ def as_user(*argv, **kw):
                 f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", *argv], **kw)
 
 
+def suite(unit, *argv, env=()):
+    """One suite as a unit of the lab user; it counts only when it ran to its own end.
+
+    systemd calls a unit stopped by hand a success (SIGTERM is a clean exit),
+    so a stopped suite once passed. The marker is written only after exit 0."""
+    done = HOME/(".done-"+unit)
+    done.unlink(missing_ok=True)
+    as_user("systemd-run", "--user", "--wait", "--pipe", "--collect", f"--unit={unit}.service",
+            f"--property=WorkingDirectory={HOME/'project'}", "--", "/bin/sh", "-c", '"$@" && : > "$0"', done,
+            "env", "HUBI6_LAB=1", *env, *argv)
+    if not done.exists():
+        raise RuntimeError(f"{unit} was stopped before its end")
+
+
 def sync():
     entry = identity()
     project = HOME / "project"
