@@ -279,9 +279,11 @@ url = "https://ntfy.example.org"
 topic = "alarmy"
 ```
 
-Jeśli serwer wymaga tokenu, załóż taki, który może tylko pisać i tylko do tego
+Token jest wymagany: bez pliku z tokenem Hubi nic nie wysyła. Załóż taki, który może tylko pisać i tylko do tego
 tematu (każda sesja działa na Twoim koncie i może go odczytać), i zapisz go w `~/.config/hubi6/ntfy.token`
-(prawa 0600). Hubi musi mieć dostęp do serwera bez logowania w przeglądarce:
+(prawa 0600), zanim utworzysz `ntfy.toml`. Serwer bez logowania: dopisz
+`token = "none"`. Gdy serwer odmówi (401, 403, 404), wszystkie sesje milkną na
+godzinę albo do zmiany któregoś z tych plików. Hubi musi mieć dostęp do serwera bez logowania w przeglądarce:
 przekierowanie Cloudflare Access traktuje jako odmowę.
 
 ### Rozmowa po `/clear` i po nagłym restarcie
