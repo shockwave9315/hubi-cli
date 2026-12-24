@@ -38,6 +38,9 @@ class FakeApp:
     def anchored(self, snapshot):
         return snapshot
 
+    def asking(self, workloads):
+        return {w.record.id for w in workloads if getattr(w, "asking", False)}
+
     def start(self, kind, repo, instance, resume=False):
         if instance in self.fail:
             raise HubiError("Agent executable unavailable: x")
@@ -158,6 +161,22 @@ class Wanted(unittest.TestCase):
         self.app.down = 10**6
         with self.assertRaises(HubiError):
             autostart.restore(self.app, wait=0, pause=0, sleep=lambda _: None, say=lambda _: None, stopping=lambda: False)
+
+
+class Asking(unittest.TestCase):
+    def test_restored_session_on_a_dialog_is_named_never_answered(self):
+        app = FakeApp(Path(tempfile.mkdtemp()))
+        ha = SimpleNamespace(id="id-ha", kind="claude", instance="ha", repo=SimpleNamespace(path="/r/ha"))
+        tv = SimpleNamespace(id="id-tv", kind="claude", instance="tv", repo=SimpleNamespace(path="/r/tv"))
+        app.workloads = [SimpleNamespace(record=ha, state=State.RUNNING, asking=True),
+                         SimpleNamespace(record=tv, state=State.RUNNING, asking=False)]
+        said = []
+        self.assertEqual(autostart.report_asking(app, ["id-ha", "id-tv"], sleep=lambda _: None, say=said.append), ["id-ha"])
+        self.assertEqual(said, ["czeka na Twój wybór: claude /r/ha ha (okno Claude w tej sesji)"])
+
+    def test_nothing_started_nothing_to_wait_for(self):
+        app = FakeApp(Path(tempfile.mkdtemp()))
+        self.assertEqual(autostart.report_asking(app, [], sleep=lambda _: 1/0), [])
 
 
 class Unit(unittest.TestCase):

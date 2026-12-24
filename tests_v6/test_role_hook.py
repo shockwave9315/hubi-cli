@@ -175,6 +175,56 @@ class Hook(unittest.TestCase):
         self.assertIn("kopią", out.getvalue())
 
 
+class Rebind(unittest.TestCase):
+    """After /clear the hook writes the new conversation into Hubi's binding (sudden restart resumes it)."""
+    OLD, NEW = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.file = Path(self.tmp.name)/"key.json"
+        self.repo = "/home/u/repos/praca"
+        self.file.write_text(json.dumps({"kind": "claude", "repo": self.repo, "instance": "master",
+                                         "conversation": self.OLD, "bound": 1}))
+        self.env = {"HUBI6_NAME": "master", "HUBI6_REPO": self.repo, "CLAUDE_CODE_ENTRYPOINT": "cli", "HOME": "/home/u"}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def saved(self):
+        return json.loads(self.file.read_text())
+
+    def test_clear_rebinds_keeping_the_rest(self):
+        self.assertTrue(role_hook.rebind({"source": "clear", "session_id": self.NEW}, self.env, self.file, True))
+        data = self.saved()
+        self.assertEqual((data["conversation"], data["instance"], data["kind"]), (self.NEW, "master", "claude"))
+        self.assertEqual(oct(self.file.stat().st_mode & 0o777), "0o600")
+        self.assertEqual([p.name for p in self.file.parent.iterdir()], ["key.json"])     # no temp file left
+
+    def test_copies_subagents_other_repos_and_odd_input_change_nothing(self):
+        cases = [({"source": "clear", "session_id": self.NEW}, self.env, False),                  # a /fork copy
+                 ({"source": "fork", "session_id": self.NEW}, self.env, True),
+                 ({"source": "compact", "session_id": self.NEW, "agent_id": "a1"}, self.env, True),  # subagent
+                 ({"source": "clear", "session_id": self.NEW}, {**self.env, "HUBI6_REPO": "/other"}, True),
+                 ({"source": "clear", "session_id": self.NEW}, {**self.env, "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, True),
+                 ({"source": "clear", "session_id": "nie-uuid"}, self.env, True),
+                 ({"source": "clear"}, self.env, True)]
+        for event, env, original in cases:
+            self.assertFalse(role_hook.rebind(event, env, self.file, original), event)
+            self.assertEqual(self.saved()["conversation"], self.OLD, event)
+
+    def test_no_binding_yet_is_left_to_hubi(self):
+        self.file.unlink()
+        self.assertFalse(role_hook.rebind({"source": "startup", "session_id": self.NEW}, self.env, self.file, True))
+        self.assertFalse(self.file.exists())
+
+    def test_main_rebinds_and_still_prints(self):
+        out = io.StringIO()
+        main(["--roles", self.tmp.name, "--bind", str(self.file)], io.StringIO(json.dumps({"source": "clear", "session_id": self.NEW})),
+             out, self.env, True)
+        self.assertEqual(self.saved()["conversation"], self.NEW)
+        self.assertIn("praca-master", out.getvalue())
+
+
 class ClaudeConfig(unittest.TestCase):
     def load(self, text):
         from hubi6.config import Config

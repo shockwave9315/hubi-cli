@@ -19,13 +19,21 @@ master would read "you are the master" again. Subagent events (agent_id) get
 nothing: a subagent is not the session. agent_type alone does not count: a main
 session started with --agent has it too.
 
-Run as: python3 -I role_hook.py --roles <dir>. Hubi passes the roles folder it
-uses itself, because XDG_CONFIG_HOME does not reach the session.
+Run as: python3 -I role_hook.py --roles <dir> [--bind <file>]. Hubi passes the
+roles folder it uses itself, because XDG_CONFIG_HOME does not reach the session.
+
+--bind is this session name's saved conversation (Hubi's conversations/<key>.json).
+After /clear (or a /resume of another conversation) the hook writes the new
+conversation there at once, so a sudden host restart brings the session back to
+the conversation it showed, not the one before /clear. Only the process Hubi
+started does it, and only when the file is already Hubi's binding for this repo.
 """
 import json
 import os
 from pathlib import Path
+import re
 import sys
+import time
 
 # Claude Code saves output over 10 000 characters to a file and shows only a
 # preview; stay well under it so the whole text reaches the conversation.
@@ -145,10 +153,46 @@ def build(event, env, roles, original=None):
     return "\n\n".join(parts)[:LIMIT]
 
 
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def rebind(event, env, path, original):
+    """Write the conversation this session now shows into Hubi's binding. Never raises."""
+    try:
+        conversation = event.get("session_id")
+        if (not path or not original or event.get("agent_id") or event.get("source") == "fork" or
+                env.get("CLAUDE_CODE_ENTRYPOINT", "cli") != "cli" or
+                not isinstance(conversation, str) or not UUID.fullmatch(conversation)):
+            return False
+        path = Path(path)
+        data = json.loads(path.read_text())
+        if (not isinstance(data, dict) or data.get("kind") != "claude" or data.get("repo") != env.get("HUBI6_REPO")
+                or data.get("conversation") == conversation):
+            return False
+        data.update(conversation=conversation, bound=time.time())
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+        return True
+    except Exception:  # noqa: BLE001 - never block a session
+        return False
+
+
+def options(argv):
+    found = {}
+    for i in range(0, len(argv)-1, 2):
+        if argv[i] in ("--roles", "--bind"):
+            found[argv[i]] = argv[i+1]
+    return found
+
+
 def main(argv=None, stdin=sys.stdin, stdout=sys.stdout, env=None, original=None):
     env = os.environ if env is None else env
     argv = sys.argv[1:] if argv is None else argv
-    roles = argv[1] if len(argv) == 2 and argv[0] == "--roles" else ""
+    opts = options(argv)
+    roles = opts.get("--roles", "")
     try:
         event = json.loads(stdin.read() or "{}")
         if not isinstance(event, dict):
@@ -170,6 +214,11 @@ def main(argv=None, stdin=sys.stdin, stdout=sys.stdout, env=None, original=None)
                 text = rules(me)
         except Exception:  # noqa: BLE001
             text = ""
+    if opts.get("--bind"):
+        try:
+            rebind(event, env, opts["--bind"], started_by_hubi(env) if original is None else original)
+        except Exception:  # noqa: BLE001
+            pass
     if text:
         stdout.write(text+"\n")
     return 0

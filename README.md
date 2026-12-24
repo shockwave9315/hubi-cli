@@ -31,6 +31,8 @@ zostawiona na wypadek wycofania zmian ([opis v5](docs/v5/README.md)).
 - Sesje przeżywają zerwanie SSH, zamknięcie menu i odpięcie klienta tmux.
 - Jeden klawisz na akcję, bez Entera. Mieści się na ekranie telefonu (65 kolumn).
 - Lista pokazuje, który agent pracuje, a który czeka, razem z tematem rozmowy.
+  „pyta Cię” znaczy, że Claude stoi na swoim oknie wyboru (np. jak wznowić
+  długą rozmowę) i czeka na Twoją decyzję; Hubi nie odpowiada za Ciebie.
 - Pliki tworzone w sesji dostają takie uprawnienia jak w shellu, z którego ją
   uruchomiono (ten sam `umask`).
 - Zatrzymanie sesji kończy cały jej cgroup, więc nie zostają procesy potomne.
@@ -235,6 +237,13 @@ Nie przełączaj w oknie sesji na inną rozmowę z listy `/resume`: Claude może
 wtedy przyjąć nazwę tamtej rozmowy, a hook dalej poda nazwę z Hubi. Inną
 rozmowę otwieraj osobną sesją Hubi, a do swojej wracaj przez `r` w Hubi.
 
+### Rozmowa po `/clear` i po nagłym restarcie
+
+Hook Hubi zapisuje rozmowę sesji Claude od razu po `/clear` (i po wybraniu
+innej rozmowy z `/resume`), a menu co 30 s sprawdza też Codexa (`/new`). Po
+nagłym restarcie hosta sesja wraca więc do rozmowy, którą pokazywała, a nie do
+tej sprzed `/clear`. Kopia z `/fork` nic nie zapisuje.
+
 ### Sesje wracają po restarcie hosta
 
 Hubi pamięta, które sesje mają działać: każdy start (z menu, `hubi claude …`,
@@ -268,7 +277,9 @@ kółko.
 `hubi list` pokazuje w ostatnim wierszu, czy sesje wrócą same. Sesja, której
 katalogu już nie ma, wypada z listy z komunikatem w dzienniku usługi
 (`journalctl --user -u hubi6-restore`). Sesja, która nie wystartowała, zostaje
-na liście do następnego restartu albo `hubi restore now`. Claude wraca do
+na liście do następnego restartu albo `hubi restore now`. Sesję, która po
+wznowieniu stoi na oknie Claude (np. „Resume from summary / full session”),
+usługa wypisuje jako „czeka na Twój wybór”; tak samo `hubi list`. Claude wraca do
 rozmowy, ale sam nie kontynuuje przerwanej pracy: dostaje ją od właściciela
 albo od mastera.
 

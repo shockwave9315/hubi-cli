@@ -162,6 +162,7 @@ class Item:
     busy: bool
     issues: list
     generation: str
+    asking: bool = False        # Claude waits on a choice of the owner (a dialog)
 
     @property
     def name(self):
@@ -251,7 +252,7 @@ def branch_of(ref):
     return value[:7] if value and not value.startswith("ref:") else ""
 
 
-def build_view(snapshot, titles, now=None, home=None):
+def build_view(snapshot, titles, now=None, home=None, asking=frozenset()):
     items = []
     for w in snapshot.workloads:
         r, session = w.record, w.session
@@ -262,7 +263,8 @@ def build_view(snapshot, titles, now=None, home=None):
                           session.attached if session else 0, r.created,
                           session.exit_status if session else None, session.exit_signal if session else "",
                           describe(r.kind, command, title, repo) if live else "",
-                          bool(working(title)) and live and r.kind != "terminal", list(w.issues), r.generation))
+                          bool(working(title)) and live and r.kind != "terminal", list(w.issues), r.generation,
+                          live and r.id in asking))
     # Creation order: starting something never renumbers what is already there.
     items.sort(key=lambda item: (item.created, item.id))
     repos = [RepoRow(ref, os.path.basename(ref.path), branch_of(ref), [i for i in items if i.path == ref.path])
@@ -301,6 +303,8 @@ def state_cell(item, glyphs, frame=0):
             return "zakończony", "muted"
         return f"błąd (kod {item.exit_status})" if item.exit_status is not None else "zakończony", "bad"
     if item.state in (State.RUNNING, State.ATTACHED):
+        if item.asking:
+            return "pyta Cię", "warn"          # a Claude dialog waits for the owner; short: the column is narrow
         if item.busy:
             return "pracuje "+glyphs.spinner[frame % len(glyphs.spinner)], "busy"
         return ("działa", "ok") if item.kind == "terminal" else ("czeka", "idle")
@@ -309,7 +313,7 @@ def state_cell(item, glyphs, frame=0):
 
 def head(view, title, width, glyphs):
     good = view.health == "OK"
-    left = [(" HUBI v6", "head"), "  ", (glyphs.ok if good else glyphs.bad, "ok" if good else "bad"),
+    left = [(" HUBI v7", "head"), "  ", (glyphs.ok if good else glyphs.bad, "ok" if good else "bad"),
             (" runtime "+RUNTIME_PL.get(view.health, view.health), "muted" if good else "bad")]
     if title:
         left += ["   ", (title, "section")]
@@ -844,7 +848,12 @@ class Menu:
             home, self.home_error = self.app.git.home(), ""
         except HubiError as e:
             home, self.home_error = None, str(e)
-        self.view = build_view(self.snapshot, self.app.tmux.titles(), home=home)
+        self.view = build_view(self.snapshot, self.app.tmux.titles(), home=home, asking=self.app.asking(self.snapshot.workloads))
+        # A /new in Codex (or anything the hook missed) is noted now and then, so a
+        # sudden host restart resumes what each session shows.
+        if time.monotonic()-getattr(self, "captured", 0) > 30:
+            self.captured = time.monotonic()
+            self.app.capture_conversations(self.snapshot.workloads)
         try:
             self.view.guard = self.guard.status(remember=True)
         except (HubiError, OSError):

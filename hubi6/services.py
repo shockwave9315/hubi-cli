@@ -385,7 +385,8 @@ class App:
             hook = Path(__file__).with_name("role_hook.py").resolve()
             # -I: nothing from the session's directory or PYTHONPATH; the roles
             # folder as an argument, since XDG_CONFIG_HOME does not reach the session.
-            command = shlex.join([sys.executable, "-I", str(hook), "--roles", str(self.c.config_base/"roles")])
+            command = shlex.join([sys.executable, "-I", str(hook), "--roles", str(self.c.config_base/"roles"),
+                                  "--bind", str(self.c.conversations/(key+".json"))])
             flags += ["--settings", json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}},
                                                separators=(",", ":"))]
         if self.c.claude_remote_control:
@@ -408,21 +409,37 @@ class App:
         another conversation ID. Claude names it in ~/.claude/sessions/<pid>.json,
         an undocumented file; anything missing or odd means "unknown".
         """
+        data = self.claude_session(w)
+        conversation = data.get("sessionId")
+        if not isinstance(conversation, str) or not UUID.fullmatch(conversation):
+            return None
+        return conversation if self.transcript_exists(conversation) else None
+
+    def claude_session(self, w):
+        """Claude's own file for this session's process, {} when absent or not this session's."""
         s = w.session
         if not s or s.pid <= 0:
-            return None
+            return {}
         base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or self.c.home/".claude")
         try:
             data = json.loads((base/"sessions"/f"{s.pid}.json").read_text())
         except (OSError, ValueError):
-            return None
-        if not isinstance(data, dict):
-            return None
-        conversation = data.get("sessionId")
-        if (data.get("pid") != s.pid or data.get("cwd") != w.record.repo.path or
-                not isinstance(conversation, str) or not UUID.fullmatch(conversation)):
-            return None
-        return conversation if self.transcript_exists(conversation) else None
+            return {}
+        if not isinstance(data, dict) or data.get("pid") != s.pid or data.get("cwd") != w.record.repo.path:
+            return {}
+        return data
+
+    def asking(self, workloads):
+        """IDs of live Claude sessions that wait on a choice of the owner (a dialog, e.g. how to resume)."""
+        out = set()
+        for w in workloads:
+            try:
+                if (w.record.kind == "claude" and w.state in (State.RUNNING, State.ATTACHED) and
+                        self.claude_session(w).get("status") == "waiting"):
+                    out.add(w.record.id)
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+        return out
 
     def codex_conversation(self, w):
         """The conversation a running Codex writes to now, or None.

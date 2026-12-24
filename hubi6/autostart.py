@@ -143,7 +143,32 @@ def restore(app, *, wait=60, pause=1.0, sleep=time.sleep, say=print, stopping=sh
             failed.append(key)
             say(f"BŁĄD {label}: {err}")
         sleep(pause)
+    report_asking(app, started, sleep=sleep, say=say)
     return started, failed
+
+
+def report_asking(app, started, *, wait=30, sleep=time.sleep, say=print):
+    """Name restored sessions that stopped on a dialog (e.g. how to resume a long conversation).
+
+    Hubi never answers it: the choice, like "Don't ask again", is the owner's."""
+    if not started:
+        return []
+    end = time.monotonic()+wait
+    asking = set()
+    while True:
+        try:
+            workloads = [w for w in app.runtime_snapshot().workloads
+                         if w.record.id in set(started) and w.record.kind == "claude"]
+            asking = app.asking(workloads)
+        except (HubiError, OSError, AttributeError):
+            return []
+        if not workloads or asking or time.monotonic() >= end:
+            break
+        sleep(2)
+    for w in workloads:
+        if w.record.id in asking:
+            say(f"czeka na Twój wybór: {w.record.kind} {w.record.repo.path} {w.record.instance} (okno Claude w tej sesji)")
+    return sorted(asking)
 
 
 LOGIN = "/bin/bash"

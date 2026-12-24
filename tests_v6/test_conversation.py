@@ -374,7 +374,8 @@ class ConversationRuntimeTests(unittest.TestCase):
         settings = json.loads(args[args.index("--settings")+1])
         command = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         self.assertIn(" -I ", command)
-        self.assertTrue(command.endswith("role_hook.py --roles "+str(roles.parent)), command)
+        key = key_id("claude", str(self.path), "master")
+        self.assertTrue(command.endswith(f"role_hook.py --roles {roles.parent} --bind {self.app.c.conversations/(key+'.json')}"), command)
         self.assertNotIn("--remote-control", args)
         self.assertLess(args.index("--settings"), args.index("--session-id"))
         self.assertEqual(args[-2], "--session-id")

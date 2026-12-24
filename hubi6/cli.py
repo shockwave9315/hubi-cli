@@ -29,7 +29,7 @@ def polish(**kw):
 
 
 def parser():
-    p = polish(prog="hubi", description="Hubi v6: agenci i terminale w systemd/tmux. Bez polecenia otwiera menu.")
+    p = polish(prog="hubi", description="Hubi v7: agenci i terminale w systemd/tmux. Bez polecenia otwiera menu.")
     p._positionals.title = "polecenia"
     p.add_argument("--version", action="version", version="Hubi "+__version__, help="pokaż wersję")
     p.add_argument("--config", help="inny plik konfiguracji TOML")
@@ -220,8 +220,10 @@ def execute(args):
             print(json.dumps(data, ensure_ascii=True, indent=2))
         else:
             print("Runtime: "+RUNTIME_PL.get(s.runtime_health, s.runtime_health))
+            asking = app.asking(s.workloads)
             for w in s.workloads:
-                print(f"{w.record.id}  {w.record.kind}/{name_pl(w.record.instance)}  {STATE_PL[w.state]}  repo:{HEALTH_PL[w.repo_health]}  "
+                state = STATE_PL[w.state]+(" · czeka na Twój wybór" if w.record.id in asking else "")
+                print(f"{w.record.id}  {w.record.kind}/{name_pl(w.record.instance)}  {state}  repo:{HEALTH_PL[w.repo_health]}  "
                       f"klienci:{w.session.attached if w.session else 0}  {display(w.record.repo.path)}")
             if watch is not None and watch.configured:
                 print("Strażnik: "+summary(watch))

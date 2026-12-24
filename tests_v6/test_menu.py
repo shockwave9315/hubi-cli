@@ -176,6 +176,19 @@ class RenderTests(unittest.TestCase):
                     for line in rendered:
                         self.assertLessEqual(menu.width_of(line), width, (name, width, height, line))
 
+    def test_a_session_on_a_claude_dialog_says_it_waits_for_the_owner(self):
+        items, titles = sample()
+        snap = snapshot(items)
+        first = next(w.record.id for w in snap.workloads if w.record.kind == "claude" and w.state in (State.RUNNING, State.ATTACHED))
+        view = menu.build_view(snap, titles, asking={first})
+        item = next(i for i in view.items if i.id == first)
+        self.assertEqual(menu.state_cell(item, menu.UNICODE), ("pyta Cię", "warn"))
+        text = "\n".join(menu.render(menu.frame_main(view, menu.Ui(), 100, 30, menu.UNICODE), menu.Theme(False), 100))
+        self.assertIn("pyta Cię", text)
+        self.assertIn("HUBI v7", text)
+        plain_view = menu.build_view(snap, titles)
+        self.assertFalse(any(i.asking for i in plain_view.items))
+
     def test_phone_sized_main_screen_content(self):
         text = "\n".join(menu.render(self.frames(64, 25)["main"], menu.Theme(False), 64))
         for expected in ("claude/rev", "codex/cp5", "terminal/1", "Zaimplementuj CP5: timer i sloty",
@@ -536,6 +549,14 @@ class FakeApp:
 
     def resumable(self, kind, path):
         return list(self.saved.get((kind, path), []))
+
+    asking_ids = frozenset()
+
+    def asking(self, workloads):
+        return set(self.asking_ids)
+
+    def capture_conversations(self, workloads=None):
+        self.captures = getattr(self, "captures", 0)+1   # not in calls: lifecycle tests compare those exactly
 
     def snapshot(self):
         return snapshot(self.workloads)
