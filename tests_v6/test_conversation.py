@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from hubi6.config import Config
-from hubi6.core.model import HubiError, Record, display_name, key_id
+from hubi6.core.model import HubiError, Record, State, display_name, key_id
 from hubi6.services import App, newest_codex_conversation
 from hubi6.storage import Store
 from tests_v6.support import LAB, bootstrap, repo
@@ -442,6 +442,41 @@ class ConversationRuntimeTests(unittest.TestCase):
         finally:
             conf.write_text(saved)
             self.app = App(Config.load())
+
+    def test_sessions_come_back_after_a_host_restart_each_in_its_conversation(self):
+        from hubi6 import autostart
+        autostart.path(self.app.c).unlink(missing_ok=True)
+        claude, _ = self.run_agent(instance="master")                 # started and stopped: not wanted
+        (self.projects/(claude[-1]+".jsonl")).write_text("{}\n")
+        before = set(self.path.glob(".agent-*"))
+        live = [self.app.start("claude", str(self.path), "master", resume=True),
+                self.app.start("codex", str(self.path), "c"),
+                self.app.start("terminal", str(self.path), "t")]
+        stopped = self.app.start("claude", str(self.path), "zamknieta")
+        self.app.stop(stopped.id)
+        self.assertEqual(set(autostart.load(self.app.c)), {r.key for r in live})
+        wait_for(lambda: len(set(self.path.glob(".agent-*"))-before) >= 2)
+        # A host restart: every scope and the tmux server are gone.
+        old = self.app.snapshot().server_pid
+        for r in live:
+            subprocess.run(["systemctl", "--user", "stop", r.scope], check=False)
+        self.app.tmux.command("kill-server")
+        wait_for(lambda: self.app.snapshot().runtime_health == "OK" and self.app.snapshot().server_pid != old)
+        self.assertEqual({self.app.find(r.id).state for r in live}, {State.STOPPED})
+        before = set(self.path.glob(".agent-*"))
+        started, failed = autostart.restore(self.app, pause=0, say=lambda _: None)
+        self.assertEqual((len(started), failed), (3, []))
+        states = {w.record.key: w.state for w in self.app.snapshot().workloads}
+        self.assertEqual({states.get(r.key) for r in live}, {State.RUNNING})
+        self.assertNotIn(stopped.key, states)
+        markers = wait_for(lambda: (lambda m: m if len(m) >= 2 else None)(set(self.path.glob(".agent-*"))-before))
+        argvs = [json.loads(wait_for(lambda m=m: m.read_text()))["argv"] for m in markers]
+        self.assertIn(["--resume", claude[-1]], [a[-2:] for a in argvs])   # Claude back in its own conversation
+        self.assertIn("resume", [a[-1] for a in argvs])                   # Codex: its own, or its list
+        self.assertEqual(autostart.restore(self.app, pause=0, say=lambda _: None), ([], []))   # again: nothing to do
+        for w in self.app.snapshot().workloads:
+            self.app.stop(w.record.id)
+        self.assertEqual(autostart.load(self.app.c), {})
 
 
 if __name__ == "__main__":

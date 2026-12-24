@@ -235,6 +235,40 @@ Nie przełączaj w oknie sesji na inną rozmowę z listy `/resume`: Claude może
 wtedy przyjąć nazwę tamtej rozmowy, a hook dalej poda nazwę z Hubi. Inną
 rozmowę otwieraj osobną sesją Hubi, a do swojej wracaj przez `r` w Hubi.
 
+### Sesje wracają po restarcie hosta
+
+Hubi pamięta, które sesje mają działać: każdy start (z menu, `hubi claude …`,
+`hubi start …`) dopisuje sesję do listy, a `hubi stop` i zatrzymanie w menu ją
+usuwają. Sesja, której agent zakończył się sam (np. `/exit`), też z niej
+wypada, gdy Hubi to zobaczy (menu, `hubi list`, wznowienie).
+
+Po restarcie hosta usługa `hubi6-restore` (po serwerze tmux Hubi) uruchamia
+każdą sesję z listy, która nie działa: Claude i Codex w ich własnej rozmowie,
+terminal od nowa. Sesji, które już działają, nie rusza, więc wznowienie można
+też wywołać ręcznie w każdej chwili.
+
+```bash
+hubi restore on      # włącz po restarcie hosta
+hubi restore         # co wróci po restarcie
+hubi restore now     # wznów teraz to, czego brakuje
+hubi restore off     # wyłącz (lista zostaje)
+```
+
+Usługa uruchamia Hubi przez nieinteraktywną powłokę logowania (`bash -l`),
+więc sesje dostają Twój pełny PATH z `~/.profile` z chwili restartu, także po
+zmianie wersji node albo Codexa. `hubi restore on` sprawdza, że w tym PATH są
+Hubi i wszyscy agenci. Wznowione sesje wstają bezczynne: nic do nich nie jest
+wysyłane, więc nie zużywają limitu, dopóki ktoś nie da im pracy. Usługa działa
+raz na start hosta, więc sesja, która się nie podnosi, nie jest wznawiana w
+kółko.
+
+`hubi list` pokazuje w ostatnim wierszu, czy sesje wrócą same. Sesja, której
+katalogu już nie ma, wypada z listy z komunikatem w dzienniku usługi
+(`journalctl --user -u hubi6-restore`). Sesja, która nie wystartowała, zostaje
+na liście do następnego restartu albo `hubi restore now`. Claude wraca do
+rozmowy, ale sam nie kontynuuje przerwanej pracy: dostaje ją od właściciela
+albo od mastera.
+
 ### Sesje rozmawiają ze sobą po nazwie (`hubi send`)
 
 Sesję wskazuje się nazwą: rodzaj, repozytorium i nazwa sesji, np. `claude praca`

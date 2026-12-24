@@ -2,6 +2,7 @@ import contextlib
 import os
 import hashlib
 import json
+import logging
 import re
 import shlex
 from pathlib import Path
@@ -10,6 +11,7 @@ import sys
 import time
 import uuid
 
+from . import autostart
 from .adapters.git import Git, health, pin_workspace
 from .adapters.process import Runner
 from .adapters.systemd import Systemd
@@ -208,13 +210,20 @@ class App:
         print(text, file=sys.stderr, flush=True)
 
     def start(self, kind, repo, instance="primary", resume=False):
-        if kind != "codex":
-            return self._start(kind, repo, instance, resume)
-        # A Codex update replaces the program Codex runs from; a start waits
-        # for it instead of failing with a missing program (codex_update).
-        from .codex_update import WAIT_NOTICE, start_lock
-        with start_lock(self.c, on_wait=lambda: self.notice(WAIT_NOTICE)):
-            return self._start(kind, repo, instance, resume)
+        if kind == "codex":
+            # A Codex update replaces the program Codex runs from; a start waits
+            # for it instead of failing with a missing program (codex_update).
+            from .codex_update import WAIT_NOTICE, start_lock
+            with start_lock(self.c, on_wait=lambda: self.notice(WAIT_NOTICE)):
+                r = self._start(kind, repo, instance, resume)
+        else:
+            r = self._start(kind, repo, instance, resume)
+        # Back after a host restart; a broken list never fails a start.
+        try:
+            autostart.want(self, r)
+        except (OSError, HubiError) as e:
+            logging.getLogger("hubi6").warning("restore list not updated: %s", e)
+        return r
 
     def _start(self, kind, repo, instance="primary", resume=False):
         if repo is None and kind != "terminal":
@@ -577,6 +586,11 @@ class App:
                 return  # explicit pane repair preserves the verified primary workload
             self.capture_conversations([current])       # the conversation it shows now, before it ends
             self._stop(current.record, expected=expected or r.generation, repair=repair, initial=snapshot)
+        # Stopped on purpose (or ended cleanly and reaped): not back after a restart.
+        try:
+            autostart.forget(self, [r.key])
+        except (OSError, HubiError) as e:
+            logging.getLogger("hubi6").warning("restore list not updated: %s", e)
 
     def reap_clean_exit(self, identity):
         """Remove one generation whose primary process already ended by itself.
