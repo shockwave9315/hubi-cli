@@ -331,8 +331,8 @@ class ConversationRuntimeTests(unittest.TestCase):
         cr.save(self.app.c, {"since": time.time()-60})
         ready = {"status": "ok", "five_left": "100", "five_reset": "1", "week_left": "50", "week_reset": "1", "allowed": "true"}
 
-        def tick():
-            return cr.tick(self.app, limits=lambda: ready, tell=self.fail)
+        def tick(tell=self.fail, typed=lambda w: 0):
+            return cr.tick(self.app, limits=lambda: ready, tell=tell, typed=typed)
 
         def pane():
             session = next(w.session for w in self.app.runtime_snapshot().workloads if w.record.id == r.id)
@@ -343,8 +343,9 @@ class ConversationRuntimeTests(unittest.TestCase):
                             {"type": "task_complete", "turn_id": "t1", "completed_at": int(time.time()),
                              "error": {"message": "limit", "codex_error_info": "usage_limit_exceeded"}}):
                 f.write(json.dumps({"type": "event_msg", "payload": payload})+"\n")
+        self.assertEqual(tick(typed=None), [])                # a session started just now counts as used just now
         told = []
-        self.assertEqual(cr.tick(self.app, limits=lambda: ready, tell=told.append), [])   # no Codex input field on this screen
+        self.assertEqual(tick(told.append), [])               # no Codex input field on this screen
         self.assertEqual(len(told), 1)
         with mock.patch.object(cr, "input_empty", lambda screen, x, y: isinstance(screen, str)):
             self.assertEqual(tick(), [f"Codex {self.path.name}: wysłano „kontynuuj”"])
