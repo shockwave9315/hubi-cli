@@ -12,6 +12,7 @@ possible. An access token, if the server wants one, is the only content of
 Standard library only; as a hook it runs with -I, prints nothing and always
 exits 0: a phone out of reach must never hold up or change a session.
 """
+import base64
 import fcntl
 import json
 import os
@@ -90,10 +91,13 @@ def clean(text, limit=TEXT_LIMIT):
 
 
 def send(settings, title, text, opener=None):
-    """Deliver one message; returns only after ntfy confirmed it."""
-    body = json.dumps({"topic": settings.topic, "title": clean(title, 100), "message": clean(text),
-                       "tags": ["question"], "priority": 4}).encode()
-    request = urllib.request.Request(settings.url, data=body, headers={"Content-Type": "application/json"})
+    """Deliver one message; returns only after ntfy confirmed it.
+
+    Posted to the topic's own address, not as JSON to the server's root: a proxy
+    in front of ntfy may let through the topic alone (the owner's does)."""
+    title = base64.b64encode(clean(title, 100).encode()).decode()      # ntfy decodes RFC 2047 in headers
+    request = urllib.request.Request(settings.url+settings.topic, data=clean(text).encode(), headers={
+        "Content-Type": "text/plain; charset=utf-8", "Title": f"=?UTF-8?B?{title}?=", "Tags": "question", "Priority": "4"})
     if settings.token:
         request.add_header("Authorization", "Bearer "+settings.token)
     opener = opener or urllib.request.build_opener(NoRedirect)
@@ -101,7 +105,8 @@ def send(settings, title, text, opener=None):
         with opener.open(request, timeout=TIMEOUT) as answer:
             data = json.loads(answer.read(65536))
     except urllib.error.HTTPError as e:
-        why = {401: "wymaga logowania (token)", 403: "odmawia dostępu do tematu"}.get(e.code)
+        why = {401: "wymaga logowania (token)", 403: "odmawia dostępu do tematu",
+               404: "nie zna tego tematu albo wymaga tokenu"}.get(e.code)
         if 300 <= e.code < 400:
             why = "przekierowuje na logowanie (Cloudflare Access?)"
         raise NotifyError(f"ntfy {why or 'odpowiada błędem'} [{e.code}]") from None
