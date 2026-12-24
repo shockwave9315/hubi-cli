@@ -115,6 +115,12 @@ def parser():
     s.add_argument("--max-hours", metavar="GODZINY", help="najdłuższy czas pracy strażnika (WD_MAX_HOURS)")
     s = g.add_parser("version", help="wersje strażnika; z argumentem: przełącz na tę wersję i uruchom ponownie")
     s.add_argument("version", nargs="?", metavar="WERSJA", help="np. v4.8")
+    c = sub.add_parser("codex-update", help="aktualizacja Codexa: tylko gdy żaden Codex nie działa, sprawdzona, z powrotem",
+                       description="status: stan ostatniej próby; now: zaktualizuj teraz; back: wróć do poprzedniej wersji "
+                                   "(ta zostaje pominięta); auto: to samo co now, uruchamiane przez timer; "
+                                   "timer on|off: nocna aktualizacja o 4:00 czasu polskiego")
+    c.add_argument("action", nargs="?", default="status", choices=("status", "now", "back", "auto", "timer"))
+    c.add_argument("switch", nargs="?", choices=("on", "off"))
     c = sub.add_parser("github", help="repozytoria na GitHubie")
     g = c.add_subparsers(dest="github_command", required=True, parser_class=polish)
     ls = g.add_parser("list", help="lista repozytoriów")
@@ -188,9 +194,15 @@ def execute(args):
                       f"klienci:{w.session.attached if w.session else 0}  {display(w.record.repo.path)}")
             if watch is not None and watch.configured:
                 print("Strażnik: "+summary(watch))
+            from .codex_update import read_state, summary as update_summary
+            line = update_summary(read_state(app.c))
+            if line:
+                print("Codex: "+line[1])
             for issue in s.issues:
                 print(pl(display(issue)), file=sys.stderr)
         return 0 if s.runtime_health == "OK" and all(w.state != State.UNKNOWN for w in s.workloads) else 1
+    if args.command == "codex-update":
+        return codex_update(app, args)
     if args.command == "start":
         r = app.start(args.type, args.repo, instance_of(args.instance), args.resume)
         print(json.dumps(r.data(), ensure_ascii=True) if args.json else r.id)
@@ -234,6 +246,33 @@ def execute(args):
                 if result.error:
                     print(pl(result.error), file=sys.stderr)
     return 0
+
+
+def codex_update(app, args):
+    from . import codex_update as cu
+    if args.action == "timer":
+        if args.switch is None:
+            raise HubiError("Say timer on or timer off")
+        cu.timer(app.c, args.switch == "on")
+        print("Nocna aktualizacja Codexa włączona (04:00 czasu polskiego)." if args.switch == "on"
+              else "Nocna aktualizacja Codexa wyłączona.")
+        return 0
+    updater = cu.Updater(app.c)
+    if args.action == "status":
+        state = cu.read_state(app.c)
+        print(f"Codex: {updater.installed() or 'brak'}")
+        line = cu.summary(state)
+        if line:
+            print(line[1])
+        if state.get("checked"):
+            print(f"Ostatnie sprawdzenie: {cu.when(state['checked'])} — {state.get('detail', '')}")
+        if state.get("skipped"):
+            print("Pominięte wersje: "+", ".join(state["skipped"]))
+        return 0
+    state = updater.back() if args.action == "back" else updater.update()
+    line = cu.summary(state)
+    print(line[1] if line else state.get("detail", ""))
+    return {"updated": 0, "current": 0, "skipped": 0, "rolled_back": 0, "waiting": 3}.get(state.get("result"), 1)
 
 
 def guard(app, args):

@@ -338,8 +338,34 @@ Plik `~/.config/hubi6/config.toml` jest opcjonalny. Wzór z opisem:
 
 Codex startuje bez okna aktualizacji (`check_for_update_on_startup=false`). W tym
 oknie domyślne jest „Update now”, więc każdy Enter, także z `hubi send` albo od
-strażnika, instalował aktualizację i zamykał Codexa razem z sesją. Aktualizujesz
-ręcznie: `npm install -g @openai/codex`, gdy żaden Codex nie pracuje.
+strażnika, instalował aktualizację i zamykał Codexa razem z sesją.
+
+Aktualizuje go Hubi, tylko gdy żaden Codex nie działa:
+
+```console
+hubi codex-update              # stan: wersja, ostatnia próba, pominięte wersje
+hubi codex-update now          # zaktualizuj teraz (odmawia, gdy Codex działa)
+hubi codex-update back         # wróć do poprzedniej wersji; ta zostaje pominięta
+hubi codex-update timer on     # co noc o 4:00 czasu polskiego (timer systemd użytkownika)
+hubi codex-update timer off
+```
+
+- `npm install -g` podmienia pliki, z których działający Codex korzysta, więc
+  przy działającym Codexie (dowolnym procesie `codex` tego użytkownika, także
+  spoza Hubi) aktualizacja czeka do następnej nocy, a menu pokazuje „czeka na
+  zamknięcie Codexa”.
+- Start Codexa z Hubi czeka, aż trwająca instalacja się skończy. Codex
+  uruchomiony ręcznie poza Hubi widać tylko w sprawdzeniu procesów kilka sekund
+  przed instalacją.
+- Po instalacji Hubi sprawdza wersję, flagi, z którymi uruchamia Codexa
+  (`--help`), i to, czy binarka nadal zna `check_for_update_on_startup`. Przy
+  błędzie wraca do poprzedniej wersji, a odrzuconą pomija, dopóki nie wyjdzie
+  nowsza.
+- Menu i `hubi list` pokazują linię `CODEX`: zakończoną aktualizację (przez
+  tydzień, z poleceniem powrotu), oczekiwanie, błąd, pominiętą wersję albo
+  „może nie działać” z poleceniem naprawy, gdy nie udał się nawet powrót.
+- Timer zapisuje PATH z chwili `timer on`, więc włączaj go z normalnej sesji
+  SSH (tam są `npm`, `node` i `codex`).
 
 Codex startuje z `--no-daemon` celowo. Bez tej flagi wszystkie sesje Codexa
 dzielą jeden proces w tle, który siedzi w pierwszej z nich, i zatrzymanie jej
