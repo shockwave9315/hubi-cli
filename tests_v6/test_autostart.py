@@ -38,8 +38,14 @@ class FakeApp:
     def anchored(self, snapshot):
         return snapshot
 
-    def asking(self, workloads):
-        return {w.record.id for w in workloads if getattr(w, "asking", False)}
+    def claude_statuses(self, workloads):
+        """Each workload's `says` is what its status file holds at consecutive reads (the last one stays)."""
+        out = {}
+        for w in workloads:
+            status = w.says.pop(0) if len(w.says) > 1 else w.says[0]
+            if status:
+                out[w.record.id] = status
+        return out
 
     def start(self, kind, repo, instance, resume=False):
         if instance in self.fail:
@@ -168,11 +174,30 @@ class Asking(unittest.TestCase):
         app = FakeApp(Path(tempfile.mkdtemp()))
         ha = SimpleNamespace(id="id-ha", kind="claude", instance="ha", repo=SimpleNamespace(path="/r/ha"))
         tv = SimpleNamespace(id="id-tv", kind="claude", instance="tv", repo=SimpleNamespace(path="/r/tv"))
-        app.workloads = [SimpleNamespace(record=ha, state=State.RUNNING, asking=True),
-                         SimpleNamespace(record=tv, state=State.RUNNING, asking=False)]
+        app.workloads = [SimpleNamespace(record=ha, state=State.RUNNING, says=["waiting"]),
+                         SimpleNamespace(record=tv, state=State.RUNNING, says=["idle"])]
         said = []
         self.assertEqual(autostart.report_asking(app, ["id-ha", "id-tv"], sleep=lambda _: None, say=said.append), ["id-ha"])
         self.assertEqual(said, ["czeka na Twój wybór: claude /r/ha ha (okno Claude w tej sesji)"])
+
+    def report(self, *says, **kw):
+        app = FakeApp(Path(tempfile.mkdtemp()))
+        for i, words in enumerate(says):
+            record = SimpleNamespace(id=f"id{i}", kind="claude", instance=f"s{i}", repo=SimpleNamespace(path="/r/x"))
+            app.workloads.append(SimpleNamespace(record=record, state=State.RUNNING, says=list(words)))
+        naps = []
+        found = autostart.report_asking(app, [w.record.id for w in app.workloads], sleep=naps.append, say=lambda _: None, **kw)
+        return found, len(naps)
+
+    def test_a_later_dialog_is_not_missed(self):
+        self.assertEqual(self.report(["waiting"], [None, "waiting"])[0], ["id0", "id1"])
+        self.assertEqual(self.report(["waiting"], ["idle", "waiting"])[0], ["id0", "id1"])
+
+    def test_no_waiting_once_every_session_has_settled(self):
+        self.assertEqual(self.report(["idle"], ["busy"]), ([], 1))
+
+    def test_a_session_without_a_status_ends_at_the_limit(self):
+        self.assertEqual(self.report(["waiting"], [None], wait=0), (["id0"], 0))
 
     def test_nothing_started_nothing_to_wait_for(self):
         app = FakeApp(Path(tempfile.mkdtemp()))

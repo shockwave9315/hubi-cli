@@ -70,10 +70,10 @@ class Store:
 
     def conversation(self, key):
         """The agent conversation bound to one session name, or None."""
-        data = self._binding(key)
+        data = self.binding(key)
         return data["conversation"] if data else None
 
-    def _binding(self, key):
+    def binding(self, key):
         if not HEX20.fullmatch(key):
             raise HubiError("Invalid lock identity")
         try:
@@ -119,7 +119,7 @@ class Store:
             return found
         for path in self.c.conversations.glob("*.json"):
             try:
-                data = self._binding(path.stem)
+                data = self.binding(path.stem)
             except HubiError:
                 continue
             if data:

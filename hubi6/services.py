@@ -436,17 +436,22 @@ class App:
             return {}
         return data
 
-    def asking(self, workloads):
-        """IDs of live Claude sessions that wait on a choice of the owner (a dialog, e.g. how to resume)."""
-        out = set()
+    def claude_statuses(self, workloads):
+        """{ID: Claude's own status (idle, busy, waiting, …)} of live Claude sessions that report one."""
+        out = {}
         for w in workloads:
             try:
-                if (w.record.kind == "claude" and w.state in (State.RUNNING, State.ATTACHED) and
-                        self.claude_session(w).get("status") == "waiting"):
-                    out.add(w.record.id)
+                status = self.claude_session(w).get("status") if (
+                    w.record.kind == "claude" and w.state in (State.RUNNING, State.ATTACHED)) else None
             except (OSError, ValueError, TypeError, AttributeError):
                 continue
+            if isinstance(status, str) and status:
+                out[w.record.id] = status
         return out
+
+    def asking(self, workloads):
+        """IDs of live Claude sessions that wait on a choice of the owner (a dialog, e.g. how to resume)."""
+        return {k for k, status in self.claude_statuses(workloads).items() if status == "waiting"}
 
     def codex_conversation(self, w):
         """The conversation a running Codex writes to now, or None.
@@ -492,6 +497,7 @@ class App:
             try:
                 if w.state not in (State.RUNNING, State.ATTACHED):
                     continue
+                began = time.time()
                 if w.record.kind == "claude":
                     conversation = self.claude_conversation(w)
                 elif w.record.kind == "codex":
@@ -501,8 +507,11 @@ class App:
                 if not conversation:
                     continue
                 try:
-                    if self.store.conversation(w.record.key) == conversation:
+                    saved = self.store.binding(w.record.key) or {}
+                    if saved.get("conversation") == conversation:
                         continue
+                    if saved.get("bound", 0) > began:
+                        continue                       # the hook noted a /clear after this read: its word is newer
                 except HubiError:
                     pass                               # a damaged binding is replaced by a valid one
                 if owners.get(conversation, w.record.key) != w.record.key:

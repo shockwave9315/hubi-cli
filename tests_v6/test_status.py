@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -18,6 +19,7 @@ class Asking(unittest.TestCase):
         (self.home/".claude/sessions").mkdir(parents=True)
         self.app = SimpleNamespace(c=SimpleNamespace(home=self.home))
         self.app.claude_session = lambda w: App.claude_session(self.app, w)
+        self.app.claude_statuses = lambda ws: App.claude_statuses(self.app, ws)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -40,6 +42,21 @@ class Asking(unittest.TestCase):
         self.assertEqual(App.asking(self.app, [w]), set())
         (self.home/".claude/sessions/7.json").unlink()
         self.assertEqual(App.asking(self.app, [w]), set())
+
+
+class Capture(unittest.TestCase):
+    """The menu's periodic capture never undoes what the hook wrote after /clear."""
+    def capture(self, bound):
+        wrote = []
+        store = SimpleNamespace(bindings=lambda: [], binding=lambda key: {"conversation": "nowa", "bound": bound},
+                                bind_conversation=lambda r, c: wrote.append(c))
+        app = SimpleNamespace(store=store, claude_conversation=lambda w: "stara")
+        App.capture_conversations(app, [SimpleNamespace(state=State.RUNNING, record=SimpleNamespace(kind="claude", key="k"))])
+        return wrote
+
+    def test_a_newer_binding_wins(self):
+        self.assertEqual(self.capture(time.time()+5), [])
+        self.assertEqual(self.capture(time.time()-5), ["stara"])
 
 
 if __name__ == "__main__":
