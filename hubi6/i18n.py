@@ -215,6 +215,7 @@ TEMPLATES = (
     ("Unverified scope {name}; no destructive action allowed", "Niezweryfikowany scope {name}; żadna destrukcyjna akcja nie jest dozwolona"),
     ("Creation requires Linger=yes; run loginctl enable-linger {user}", "Uruchamianie wymaga Linger=yes; wykonaj: loginctl enable-linger {user}"),
     ("Agent executable unavailable: {name}", "Brak programu agenta: {name}"),
+    ("Program unavailable: {name}", "Brak programu: {name}"),
     ("Start acknowledgement timed out; workload remains inspectable: {ident}", "Nie doczekano potwierdzenia startu; sesję można obejrzeć: {ident}"),
     ("Moved workspace already has a workload: {ident}; stop it before starting here", "Przeniesiony workspace ma już sesję: {ident}; zatrzymaj ją przed startem tutaj"),
     ("Workload EXITED: {ident}; stop/reconcile it before creating a new generation", "Sesja zakończona: {ident}; usuń ją przed uruchomieniem nowej"),

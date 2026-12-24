@@ -189,6 +189,32 @@ Brak `REPO` oznacza katalog domowy tylko w `hubi terminal`: agent (`claude`,
 `$REPO` w skrypcie kończy się błędem. Opcje każdego polecenia
 pokazuje `hubi POLECENIE --help`.
 
+### Sesje wracają po restarcie hosta
+
+Hubi pamięta, które sesje mają działać: każdy start (z menu, `hubi claude …`,
+`hubi start …`) dopisuje sesję do listy, a `hubi stop` i zatrzymanie w menu ją
+usuwają. Sesja, której agent zakończył się sam (np. `/exit`), też z niej
+wypada, gdy Hubi to zobaczy (menu, `hubi list`, wznowienie).
+
+Po restarcie hosta usługa `hubi6-restore` (po serwerze tmux Hubi) uruchamia
+każdą sesję z listy, która nie działa: Claude i Codex w ich własnej rozmowie,
+terminal od nowa. Sesji, które już działają, nie rusza, więc wznowienie można
+też wywołać ręcznie w każdej chwili.
+
+```bash
+hubi restore on      # włącz po restarcie hosta; z własnej powłoki, bo sesje dostaną jej PATH
+hubi restore         # co wróci po restarcie
+hubi restore now     # wznów teraz to, czego brakuje
+hubi restore off     # wyłącz (lista zostaje)
+```
+
+`hubi list` pokazuje w ostatnim wierszu, czy sesje wrócą same. Sesja, której
+katalogu już nie ma, wypada z listy z komunikatem w dzienniku usługi
+(`journalctl --user -u hubi6-restore`). Sesja, która nie wystartowała, zostaje
+na liście do następnego restartu albo `hubi restore now`. Claude wraca do
+rozmowy, ale sam nie kontynuuje przerwanej pracy: dostaje ją od właściciela
+albo od mastera.
+
 ### Sesje rozmawiają ze sobą po nazwie
 
 Sesję wskazuje się nazwą: rodzaj, repozytorium i nazwa sesji, np. `claude praca`

@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import errno
 import json
 import logging
@@ -7,10 +8,10 @@ import sys
 import os
 import traceback
 
-from . import __version__
+from . import __version__, autostart
 from .config import Config
 from .core.model import HubiError, State, Unavailable, display
-from .i18n import DEFAULT_INSTANCE, DEFAULT_NAME, HEALTH_PL, RUNTIME_PL, STATE_PL, instance_of, name_pl, pl
+from .i18n import DEFAULT_INSTANCE, DEFAULT_NAME, HEALTH_PL, RUNTIME_PL, STATE_PL, instance_of, name_pl, pl, plural
 
 
 class PolishHelp(argparse.HelpFormatter):
@@ -115,6 +116,12 @@ def parser():
     s.add_argument("--max-hours", metavar="GODZINY", help="najdłuższy czas pracy strażnika (WD_MAX_HOURS)")
     s = g.add_parser("version", help="wersje strażnika; z argumentem: przełącz na tę wersję i uruchom ponownie")
     s.add_argument("version", nargs="?", metavar="WERSJA", help="np. v4.8")
+    c = sub.add_parser("restore", help="sesje wracają po restarcie hosta: lista, wznowienie teraz, włącz/wyłącz",
+                       description="Hubi pamięta sesje, które mają działać (start dopisuje, hubi stop usuwa). "
+                                   "Po restarcie hosta usługa hubi6-restore uruchamia każdą z nich w jej rozmowie. "
+                                   "Włączaj (on) z własnej powłoki: sesje dostaną jej PATH.")
+    c.add_argument("action", nargs="?", default="status", choices=["status", "now", "on", "off"],
+                   help="status (domyślnie), now = wznów teraz brakujące, on/off = po restarcie hosta")
     c = sub.add_parser("github", help="repozytoria na GitHubie")
     g = c.add_subparsers(dest="github_command", required=True, parser_class=polish)
     ls = g.add_parser("list", help="lista repozytoriów")
@@ -124,6 +131,28 @@ def parser():
     clone = g.add_parser("clone", help="sklonuj repozytorium do katalogu roboczego")
     clone.add_argument("repo", help="nazwa repozytorium na GitHubie")
     return p
+
+
+def restore_line(app):
+    wanted = len(autostart.load(app.c))
+    if not autostart.enabled(app.c):
+        return f"Po restarcie hosta: nic nie wróci samo (włącz: hubi restore on); na liście {wanted} {plural(wanted, 'sesja', 'sesje', 'sesji')}"
+    return f"Po restarcie hosta: wrócą same ({wanted} {plural(wanted, 'sesja', 'sesje', 'sesji')})"
+
+
+def restore(app, args):
+    if args.action in ("on", "off"):
+        autostart.switch(app, args.action == "on")
+        print(restore_line(app))
+        return 0
+    if args.action == "now":
+        started, failed = autostart.restore(app)
+        print(f"wznowiono: {len(started)}, błędy: {len(failed)}")
+        return 1 if failed else 0
+    print(restore_line(app))
+    for e in autostart.load(app.c).values():
+        print(f"  {e['kind']}/{name_pl(e['instance'])}  {display(e['repo'])}")
+    return 0
 
 
 def menu(app, classic):
@@ -172,6 +201,8 @@ def execute(args):
     if args.command == "list":
         from .guard import Guard, summary
         s = app.snapshot()
+        with contextlib.suppress(OSError, HubiError):
+            autostart.prune(app, s)
         try:
             watch = Guard(app).status(log_lines=0)
         except HubiError:
@@ -188,6 +219,7 @@ def execute(args):
                       f"klienci:{w.session.attached if w.session else 0}  {display(w.record.repo.path)}")
             if watch is not None and watch.configured:
                 print("Strażnik: "+summary(watch))
+            print(restore_line(app))
             for issue in s.issues:
                 print(pl(display(issue)), file=sys.stderr)
         return 0 if s.runtime_health == "OK" and all(w.state != State.UNKNOWN for w in s.workloads) else 1
@@ -217,6 +249,8 @@ def execute(args):
         return app.attach(args.id, args.mode)
     elif args.command == "guard":
         return guard(app, args)
+    elif args.command == "restore":
+        return restore(app, args)
     elif args.command == "github":
         from .github import GitHub
         gh = GitHub(app)

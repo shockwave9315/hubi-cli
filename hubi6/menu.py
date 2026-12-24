@@ -17,6 +17,7 @@ import threading
 import time
 import unicodedata
 
+from . import autostart
 from .core.model import HubiError, RepoHealth, State, actions, display
 from .github import GitHub
 from .guard import (PAUSED, THRESHOLDS, WEEKLY, Guard, Setup, canonical, report, summary, threshold, thresholds_note,
@@ -822,6 +823,10 @@ class Menu:
 
     def refresh(self):
         self.snapshot = self.app.snapshot()
+        try:
+            autostart.prune(self.app, self.snapshot)      # an agent that ended by itself does not come back
+        except (OSError, HubiError):
+            pass
         try:
             home, self.home_error = self.app.git.home(), ""
         except HubiError as e:

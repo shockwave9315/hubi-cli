@@ -1,6 +1,7 @@
 import os
 import hashlib
 import json
+import logging
 import re
 from pathlib import Path
 import shutil
@@ -8,6 +9,7 @@ import sys
 import time
 import uuid
 
+from . import autostart
 from .adapters.git import Git, health, pin_workspace
 from .adapters.process import Runner
 from .adapters.systemd import Systemd
@@ -202,6 +204,15 @@ class App:
         return w
 
     def start(self, kind, repo, instance="primary", resume=False):
+        r = self._start(kind, repo, instance, resume)
+        # Back after a host restart; a broken list never fails a start.
+        try:
+            autostart.want(self, r)
+        except (OSError, HubiError) as e:
+            logging.getLogger("hubi6").warning("restore list not updated: %s", e)
+        return r
+
+    def _start(self, kind, repo, instance="primary", resume=False):
         if repo is None and kind != "terminal":
             # Only a plain shell may default to the home workspace; an agent there
             # acts on the whole home directory, so it needs an explicit ~.
@@ -520,6 +531,11 @@ class App:
                 return  # explicit pane repair preserves the verified primary workload
             self.capture_conversations([current])       # the conversation it shows now, before it ends
             self._stop(current.record, expected=expected or r.generation, repair=repair, initial=snapshot)
+        # Stopped on purpose (or ended cleanly and reaped): not back after a restart.
+        try:
+            autostart.forget(self, [r.key])
+        except (OSError, HubiError) as e:
+            logging.getLogger("hubi6").warning("restore list not updated: %s", e)
 
     def reap_clean_exit(self, identity):
         """Remove one generation whose primary process already ended by itself.
