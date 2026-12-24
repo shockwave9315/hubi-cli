@@ -14,8 +14,8 @@ left alone, so it is safe to run at any time (`hubi restore now`).
 import contextlib
 import hashlib
 import json
-import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import time
@@ -117,7 +117,13 @@ def restore(app, *, wait=60, pause=1.0, sleep=time.sleep, say=print):
     return started, failed
 
 
-def unit_text(hubi, path_env, home):
+LOGIN = "/bin/bash"
+
+
+def unit_text(hubi, home):
+    """A login shell builds the owner's PATH at every boot, so a new node or
+    Codex directory is followed; a non-interactive one never opens the menu."""
+    command = shlex.quote(f"exec {shlex.quote(str(hubi))} restore now")
     return f"""[Unit]
 Description=Hubi: sessions come back after a restart
 Wants=hubi6-tmux.service
@@ -126,8 +132,7 @@ After=hubi6-tmux.service
 [Service]
 Type=oneshot
 Environment=HOME={home}
-Environment=PATH={path_env}
-ExecStart={hubi} restore now
+ExecStart={LOGIN} -lc {command}
 
 [Install]
 WantedBy=default.target
@@ -142,23 +147,33 @@ def enabled(c):
     return unit_path(c).is_file()
 
 
-def switch(app, on, *, run=subprocess.run, env=None):
+def login_path(c, run=subprocess.run):
+    """The PATH the owner's non-interactive login shell builds, as the unit will get it."""
+    try:
+        done = run(["env", "-i", f"HOME={c.home}", LOGIN, "-lc", 'printf %s "$PATH"'],
+                   capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise HubiError("Cannot read the login shell PATH") from e
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def switch(app, on, *, run=subprocess.run, path=None):
     """Install and enable, or disable and remove, the restore unit.
 
-    The unit keeps the caller's PATH: sessions inherit it, so run this from the
-    owner's own shell, never from a minimal environment."""
+    Sessions get the PATH of the owner's login shell at boot; it must find Hubi
+    and every agent now, or the unit is refused."""
     c = app.c
-    env = dict(os.environ if env is None else env)
     unit = unit_path(c)
     if on:
-        hubi = shutil.which("hubi6", path=env.get("PATH")) or shutil.which("hubi", path=env.get("PATH"))
+        path = login_path(c, run) if path is None else path
+        hubi = shutil.which("hubi6", path=path) or shutil.which("hubi", path=path)
         if not hubi:
             raise HubiError("Program unavailable: hubi6")
         for argv in c.agents.values():
-            if not shutil.which(argv[0], path=env.get("PATH")):
+            if not shutil.which(argv[0], path=path):
                 raise HubiError(f"Program unavailable: {argv[0]}")
         unit.parent.mkdir(parents=True, exist_ok=True)
-        unit.write_text(unit_text(hubi, env.get("PATH", ""), c.home))
+        unit.write_text(unit_text(hubi, c.home))
         run(["systemctl", "--user", "daemon-reload"], check=True)
         run(["systemctl", "--user", "enable", f"{UNIT}.service"], check=True)
     else:

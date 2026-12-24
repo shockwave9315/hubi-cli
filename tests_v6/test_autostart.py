@@ -143,10 +143,10 @@ class Unit(unittest.TestCase):
         self.calls.append(argv)
 
     def test_unit_starts_after_the_runtime_with_the_owners_path_only_at_boot(self):
-        autostart.switch(self.app, True, run=self.fake_run, env={"PATH": str(self.bin)})
+        autostart.switch(self.app, True, run=self.fake_run, path=str(self.bin))
         text = autostart.unit_path(self.app.c).read_text()
-        for line in ("After=hubi6-tmux.service", "Wants=hubi6-tmux.service", f"Environment=PATH={self.bin}",
-                     f"ExecStart={self.bin}/hubi6 restore now", "WantedBy=default.target", "Type=oneshot"):
+        for line in ("After=hubi6-tmux.service", "Wants=hubi6-tmux.service",
+                     f"ExecStart=/bin/bash -lc 'exec {self.bin}/hubi6 restore now'", "WantedBy=default.target", "Type=oneshot"):
             self.assertIn(line, text)
         self.assertIn(["systemctl", "--user", "enable", "hubi6-restore.service"], self.calls)
         self.assertFalse(any("--now" in c for c in self.calls))           # enabling never starts sessions now
@@ -154,10 +154,20 @@ class Unit(unittest.TestCase):
         autostart.switch(self.app, False, run=self.fake_run)
         self.assertFalse(autostart.enabled(self.app.c))
 
+    def test_the_path_comes_from_a_login_shell(self):
+        calls = []
+        def run(argv, **kw):
+            calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout=str(self.bin)+"\n")
+        self.assertEqual(autostart.login_path(self.app.c, run), str(self.bin))
+        self.assertEqual(calls[0][:2], ["env", "-i"])
+        self.assertIn("-lc", calls[0])
+        self.assertNotIn("-i", calls[0][2:])                   # never interactive: no menu
+
     def test_refuses_a_path_without_the_agents(self):
         (self.bin/"codex").unlink()
         with self.assertRaisesRegex(HubiError, "Program unavailable: codex"):
-            autostart.switch(self.app, True, run=self.fake_run, env={"PATH": str(self.bin)})
+            autostart.switch(self.app, True, run=self.fake_run, path=str(self.bin))
         self.assertFalse(autostart.enabled(self.app.c))
 
 

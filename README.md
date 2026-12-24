@@ -202,11 +202,19 @@ terminal od nowa. Sesji, które już działają, nie rusza, więc wznowienie mo�
 też wywołać ręcznie w każdej chwili.
 
 ```bash
-hubi restore on      # włącz po restarcie hosta; z własnej powłoki, bo sesje dostaną jej PATH
+hubi restore on      # włącz po restarcie hosta
 hubi restore         # co wróci po restarcie
 hubi restore now     # wznów teraz to, czego brakuje
 hubi restore off     # wyłącz (lista zostaje)
 ```
+
+Usługa uruchamia Hubi przez nieinteraktywną powłokę logowania (`bash -l`),
+więc sesje dostają Twój pełny PATH z `~/.profile` z chwili restartu, także po
+zmianie wersji node albo Codexa. `hubi restore on` sprawdza, że w tym PATH są
+Hubi i wszyscy agenci. Wznowione sesje wstają bezczynne: nic do nich nie jest
+wysyłane, więc nie zużywają limitu, dopóki ktoś nie da im pracy. Usługa działa
+raz na start hosta, więc sesja, która się nie podnosi, nie jest wznawiana w
+kółko.
 
 `hubi list` pokazuje w ostatnim wierszu, czy sesje wrócą same. Sesja, której
 katalogu już nie ma, wypada z listy z komunikatem w dzienniku usługi
