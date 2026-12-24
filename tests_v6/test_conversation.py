@@ -352,6 +352,52 @@ class ConversationRuntimeTests(unittest.TestCase):
         wait_for(lambda: "Limit Codexa jest już odnowiony" in pane())
         self.assertEqual(tick(), [])                          # once per stop
 
+    def test_a_codex_answer_comes_back_to_the_claude_that_asked(self):
+        from hubi6 import codex_reply, codex_resume
+        path, = self.codex_files(U3)
+        self.codex_running(path)
+        before = set(self.path.glob(".agent-*"))
+        asker = self.app.start("claude", str(self.path), "master")
+        agent = wait_for(lambda: next(iter(set(self.path.glob(".agent-*"))-before), None))
+        env = json.loads(wait_for(lambda: agent.read_text()))["env"]
+        sessions = Path.home()/".claude/sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+
+        def talks_in(conversation):
+            pid = int(agent.name.split("-")[1])
+            (sessions/f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": conversation, "cwd": str(self.path), "status": "idle"}))
+
+        def pane():
+            session = next(w.session for w in self.app.runtime_snapshot().workloads if w.record.id == asker.id)
+            return self.app.tmux.command("capture-pane", "-p", "-J", "-t", session.pane).stdout
+        talks_in(U1)
+        with mock.patch.object(codex_reply, "enabled", lambda c: True):
+            message, request = codex_reply.ask(self.app, str(self.path), "primary", "review", env, is_copy=lambda env: False)
+        self.assertEqual(request["from"]["conversation"], U1)
+        codex_reply.note(self.app, request)
+        with open(path, "a") as f:
+            for kind, payload in (("event_msg", {"type": "task_started", "turn_id": "t1"}),
+                                  ("response_item", {"type": "message", "role": "user", "content": [{"type": "input_text", "text": message}]}),
+                                  ("event_msg", {"type": "task_complete", "turn_id": "t1", "completed_at": 1, "last_agent_message": "PEŁNY RAPORT"})):
+                f.write(json.dumps({"type": kind, "payload": payload})+"\n")
+        told = []
+
+        def tick():
+            return codex_reply.tick(self.app, tell=told.append, typed=lambda w: 0)
+        with mock.patch.object(codex_reply, "claude_empty", lambda screen, x, y: isinstance(screen, str)), \
+                mock.patch.object(codex_reply, "input_empty", codex_resume.input_empty):
+            talks_in(U2)                                      # /clear came in between
+            tick()
+            self.assertEqual(len(told), 1)
+            self.assertNotIn("odpowiedź na zlecenie", pane())
+            talks_in(U1)
+            self.assertEqual(len(tick()), 1)
+        wait_for(lambda: "odpowiedź na zlecenie "+request["number"] in pane())
+        report = codex_reply.folder(self.app.c)/(request["number"]+".md")
+        self.assertEqual(report.read_text(), "PEŁNY RAPORT\n")
+        self.assertNotIn("PEŁNY RAPORT", pane())
+        self.assertEqual(codex_reply.requests(self.app.c), [])
+
     def test_codex_follows_the_conversation_it_writes_now(self):
         old, new = self.codex_files(U1, U2)
         os.utime(old, (1000, 1000))
