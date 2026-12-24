@@ -179,6 +179,15 @@ class Tmux:
             raise HubiError("Cannot read the pane mode")
         return value == "1"
 
+    def screen(self, pane):
+        """(visible text with its SGR codes, cursor column, cursor row) of one exact pane. Read-only."""
+        if not re.fullmatch(r"%[0-9]+", pane):
+            raise HubiError("tmux returned an invalid pane identity")
+        place = self.command("display-message", "-p", "-t", pane, "#{cursor_x} #{cursor_y}").stdout.split()
+        if len(place) != 2 or not all(x.isdecimal() for x in place):
+            raise HubiError("Cannot read the pane mode")
+        return self.command("capture-pane", "-p", "-e", "-t", pane).stdout, int(place[0]), int(place[1])
+
     def paste(self, pane, text):
         """Paste text into one exact pane as a single bracketed paste.
 

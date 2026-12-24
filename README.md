@@ -247,6 +247,10 @@ capacity”, po 5 minutach.
 
 - Nic nie wysyła, gdy Codex już ruszył, gdy właśnie w nim piszesz i gdy działa
   stary strażnik.
+- Wysyła tylko w puste pole Codexa. Gdy jest tam zaczęty tekst albo okno
+  wyboru, nic nie wpisuje, mówi o tym w menu i raz przez ntfy.
+- Rusza **każdego** Codexa stojącego na limicie, także takiego, którego chcesz
+  zostawić. Wtedy zamknij go albo wyłącz całość: `hubi codex-resume off`.
 - Pomija postoje sprzed włączenia.
 - Po 3 wznowieniach w 2 godziny próbuje najwyżej co 30 minut. O tym i o
   Codexie, który nie ruszył po wiadomości, mówi przez ntfy, jeśli jest ustawione.

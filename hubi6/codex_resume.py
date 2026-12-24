@@ -13,7 +13,9 @@ A stop from before this was switched on is left alone. server_overloaded
 ("model at capacity") is retried the same way after five minutes.
 
 Every stop gets one message, noted before it is sent: a crash in between loses
-a message rather than sending two. Three resumes of one conversation in two
+a message rather than sending two. The message goes only into an empty input
+field (see input_empty): a draft would be sent half-written, and in a dialog
+Enter would choose for the owner. Three resumes of one conversation in two
 hours without lasting success slow down to one per half hour, and the owner is
 told once (ntfy, when set up).
 """
@@ -21,6 +23,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,6 +32,7 @@ import time
 
 from . import notify
 from .core.model import HubiError, State, Unavailable
+from .services import NotReady
 from .storage import atomic_json, private_json
 
 UNIT = "hubi6-codex-resume"
@@ -89,6 +93,50 @@ def last_stop(file):
     return None
 
 
+SGR = re.compile(r"\x1b\[([0-9;:]*)m")
+
+
+def styled(screen):
+    """The screen as lines of (character, bold, dim); tmux carries a style over line ends."""
+    lines, bold, dim = [], False, False
+    for raw in screen.split("\n"):
+        line, at = [], 0
+        for m in [*SGR.finditer(raw), None]:
+            line += [(ch, bold, dim) for ch in raw[at:m.start() if m else len(raw)]]
+            if not m:
+                break
+            at = m.end()
+            codes = re.split("[;:]", m[1])
+            while codes:
+                code = codes.pop(0)
+                if code in ("38", "48", "58"):          # a colour: its numbers are no styles
+                    del codes[:2 if codes[:1] == ["5"] else 4]
+                elif code in ("", "0", "22"):
+                    bold = dim = False
+                elif code == "1":
+                    bold = True
+                elif code == "2":
+                    dim = True
+        lines.append(line)
+    return lines
+
+
+def input_empty(screen, x, y):
+    """Whether Codex shows its input field, empty, with the cursor in it (0.178).
+
+    The field is a bold "›" at the left edge, then nothing or a dim hint; below it
+    only blank or indented lines. A draft is not dim, a dialog's chosen row
+    ("› 1. …") neither. Anything not recognised counts as not empty."""
+    lines = styled(screen)
+    row = max((n for n, line in enumerate(lines) if line and line[0][0] == "›"), default=None)
+    if row is None or (x, y) != (2, row) or not lines[row][0][1]:
+        return False
+    if any(not ch.isspace() and not dim for ch, _, dim in lines[row][1:]) or not all(
+            ch.isspace() for ch, _, _ in lines[row][1:2]):
+        return False
+    return all(not line or line[0][0].isspace() for line in lines[row+1:])
+
+
 def probe(run=subprocess.run):
     """The account's limits as codex_limits.py prints them: {"status": "ok", "five_left": "97", …}. Read-only."""
     try:
@@ -133,6 +181,7 @@ def tick(app, *, now=time.time, limits=probe, tell=None, typed=None):
         t = now()
         state.setdefault("since", t)
         sent = state["sent"] = {k: v for k, v in state.get("sent", {}).items() if t-v["at"] < FORGET}
+        told = state["told"] = {k: v for k, v in state.get("told", {}).items() if t-v < FORGET}
         waiting = []
         for w in app.runtime_snapshot().workloads:
             if w.record.kind != "codex" or w.state not in (State.RUNNING, State.ATTACHED) or not w.session:
@@ -171,11 +220,17 @@ def tick(app, *, now=time.time, limits=probe, tell=None, typed=None):
             sent[stop["turn"]] = {"at": now(), "file": file}
             save(c, state)
             try:
-                app.send("codex", w.record.repo.path, w.record.instance, TEXT[stop["kind"]])
-            except Unavailable:
-                del sent[stop["turn"]]                  # nothing was typed: again in a minute
+                app.send("codex", w.record.repo.path, w.record.instance, TEXT[stop["kind"]], ready=input_empty)
+            except Unavailable as e:                    # nothing was typed: again in a minute
+                del sent[stop["turn"]]
+                if isinstance(e, NotReady):
+                    entry["blocked"] = True
+                    if stop["turn"] not in told:
+                        told[stop["turn"]] = now()
+                        tell(f"Codex {entry['name']} może ruszyć, ale w jego polu jest tekst albo okno wyboru. Zajrzyj do niego.")
+                save(c, state)                          # the note on disk must go too
                 continue
-            except HubiError as e:
+            except (HubiError, OSError, subprocess.SubprocessError) as e:
                 said.append(f"Codex {entry['name']}: wysyłka nie powiodła się ({e})")
                 continue
             waiting.remove(entry)
@@ -208,12 +263,13 @@ def only_one(c):
 
 
 def guarded(app, w):
-    """Whether the old guard (guard/watchdog.sh) runs: then it alone writes to Codex."""
+    """Whether the old guard (guard/watchdog.sh) runs, or may run: then it alone writes to Codex."""
     from .guard import Guard
     try:
-        return Guard(app).status(log_lines=0).running
+        status = Guard(app).status(log_lines=0)
+        return status.configured and (status.running or status.unit == "unknown")
     except (HubiError, OSError):
-        return False
+        return True
 
 
 def push(c, text):
@@ -277,7 +333,7 @@ def switch(app, on, *, run=subprocess.run, env=None, now=time.time):
         if not shutil.which(need, path=search):
             raise HubiError(f"Program unavailable: {need}")
     if guarded(app, None):
-        raise HubiError("The old guard is running; stop it first: hubi guard stop")
+        raise HubiError("The old guard is running or its state is unknown; first: hubi guard stop")
     if not enabled(c):                                  # stops from before are not ours; switching on again keeps ours
         save(c, {**read_state(c), "since": now()})
     service.parent.mkdir(parents=True, exist_ok=True)
@@ -298,6 +354,9 @@ def summary(c, now=time.time):
     for w in state.get("waiting", []):
         if w.get("stuck"):
             parts.append(f"{w['name']} nie ruszył po „kontynuuj”, zajrzyj do niego")
+            style = "bad"
+        elif w.get("blocked"):
+            parts.append(f"{w['name']}: w polu jest tekst albo okno, zajrzyj")
             style = "bad"
         elif w["kind"] == CAPACITY:
             parts.append(f"{w['name']}: model przeciążony, spróbuję sam")

@@ -343,7 +343,11 @@ class ConversationRuntimeTests(unittest.TestCase):
                             {"type": "task_complete", "turn_id": "t1", "completed_at": int(time.time()),
                              "error": {"message": "limit", "codex_error_info": "usage_limit_exceeded"}}):
                 f.write(json.dumps({"type": "event_msg", "payload": payload})+"\n")
-        self.assertEqual(tick(), [f"Codex {self.path.name}: wysłano „kontynuuj”"])
+        told = []
+        self.assertEqual(cr.tick(self.app, limits=lambda: ready, tell=told.append), [])   # no Codex input field on this screen
+        self.assertEqual(len(told), 1)
+        with mock.patch.object(cr, "input_empty", lambda screen, x, y: isinstance(screen, str)):
+            self.assertEqual(tick(), [f"Codex {self.path.name}: wysłano „kontynuuj”"])
         wait_for(lambda: "Limit Codexa jest już odnowiony" in pane())
         self.assertEqual(tick(), [])                          # once per stop
 

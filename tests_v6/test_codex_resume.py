@@ -8,6 +8,7 @@ from unittest import mock
 
 from hubi6 import codex_resume as cr
 from hubi6.core.model import HubiError, State, Unavailable
+from hubi6.services import NotReady
 
 ROOT = Path(__file__).resolve().parent.parent
 T0 = 1_800_000_000
@@ -96,7 +97,8 @@ class Tick(unittest.TestCase):
         self.workloads.append(SimpleNamespace(state=state, session=SimpleNamespace(pid=1), record=SimpleNamespace(
             kind=kind, instance=name, repo=SimpleNamespace(path="/r/praca"))))
 
-    def send(self, kind, repo, instance, text):
+    def send(self, kind, repo, instance, text, ready):
+        self.assertIs(ready, cr.input_empty)
         if self.fail:
             raise self.fail
         self.sent.append((kind, repo, instance, text))
@@ -172,6 +174,39 @@ class Tick(unittest.TestCase):
         self.assertEqual(len(self.told), 1)                              # the owner hears about it, once
         self.assertIn("nie ruszył", self.told[0])
 
+    def test_a_scrolled_back_pane_only_delays(self):
+        self.answer, self.fail = OK, Unavailable("Session is scrolled back (copy mode); retry shortly")
+        self.tick()
+        self.tick()
+        self.assertEqual(cr.read_state(self.app.c)["sent"], {})
+        self.fail = None
+        for _ in range(6):
+            self.tick()
+        self.assertEqual((len(self.sent)), 1)
+
+    def test_a_draft_or_dialog_is_told_once_and_waits(self):
+        self.answer, self.fail = OK, NotReady("x")
+        for _ in range(4):
+            self.tick()
+        self.assertEqual((self.sent, len(self.told)), ([], 1))
+        self.assertTrue(cr.read_state(self.app.c)["waiting"][0]["blocked"])
+        self.fail = None
+        self.tick()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_one_broken_send_does_not_stop_the_others(self):
+        self.codex("rev", stop("t9"))
+        self.answer, good = OK, self.app.send
+
+        def send(kind, repo, instance, text, ready):
+            if instance == "wykonawca":
+                raise OSError("tmux")
+            good(kind, repo, instance, text, ready)
+        self.app.send = send
+        self.tick()
+        self.tick()
+        self.assertEqual([s[2] for s in self.sent], ["rev"])
+
     def test_repeated_stops_slow_down(self):
         self.answer = OK
         for n in range(1, 7):
@@ -207,6 +242,53 @@ class Tick(unittest.TestCase):
         self.files["wykonawca"].write_text(event("task_started", "t2"))
         self.tick()
         self.assertEqual(cr.summary(self.app.c)[0], "ok")
+
+
+E = "\x1b"
+HINT = f"{E}[1m›{E}[0m{E}[38;5;252m{E}[48;5;235m {E}[2mAsk Codex to do anything{E}[0m{E}[48;5;235m"
+FOOTER = f"{E}[39m{E}[49m  {E}[38;5;221mGPT-6.3-Astra high{E}[38;5;244m · ~/repos/ha{E}[39m"
+
+
+class InputEmpty(unittest.TestCase):
+    """Screens as tmux captured them from Codex 0.178, and Codex's own dialog snapshots."""
+    def empty(self, *lines, x=2, y=None):
+        y = max((n for n, line in enumerate(lines) if "›" in line), default=0) if y is None else y
+        return cr.input_empty("\n".join(lines)+"\n", x, y)
+
+    def test_an_empty_field(self):
+        self.assertTrue(self.empty(f"{E}[1m› {E}[0mzrób CP5", "", "■ You’ve hit your usage limit.", "", HINT, "", FOOTER))
+        self.assertTrue(self.empty("", f"{E}[1m›{E}[0m ", "", FOOTER))
+
+    def test_a_draft(self):
+        self.assertFalse(self.empty("", f"{E}[1m›{E}[0m usuń katalog", "", FOOTER, x=14))
+        self.assertFalse(self.empty("", f"{E}[1m›{E}[0m usuń katalog", "", FOOTER))          # the cursor moved back
+        self.assertFalse(self.empty("", f"{E}[1m›{E}[0m ", "  druga linia szkicu", "", FOOTER, x=13, y=2))
+
+    def test_a_dialog(self):
+        for mark in ("› 1. Switch to gpt-6-luna", f"{E}[1;36m› 1. Switch to gpt-6-luna{E}[0m"):
+            self.assertFalse(self.empty("  Approaching rate limits", "", mark, "  2. Keep current model", "", "  enter select · esc back"))
+
+    def test_history_or_an_unknown_screen(self):
+        self.assertFalse(self.empty("/ T R A N S C R I P T /", HINT, "", "• Odpowiedź Codexa"))   # ^t: more text at the edge below
+        self.assertFalse(self.empty(f"{E}[2m›{E}[0m ", "", FOOTER))                              # the field is switched off
+        for screen in ("", "$ ", "dev@host:~$ codex", "›"):
+            self.assertFalse(self.empty(screen, x=0), screen)
+
+    def test_a_colour_is_not_a_style(self):
+        self.assertFalse(self.empty(f"{E}[1m›{E}[0m {E}[38;5;2mszkic{E}[0m", FOOTER))
+        self.assertFalse(self.empty(f"{E}[1m›{E}[0m {E}[38;2;2;2;2mszkic{E}[0m", FOOTER))
+
+
+class Guarded(unittest.TestCase):
+    def test_unknown_means_do_not_write(self):
+        for status, expected in ((SimpleNamespace(configured=True, running=False, unit="unknown"), True),
+                                 (SimpleNamespace(configured=True, running=True, unit="active"), True),
+                                 (SimpleNamespace(configured=True, running=False, unit="inactive"), False),
+                                 (SimpleNamespace(configured=False, running=False, unit="unknown"), False)):
+            with mock.patch("hubi6.guard.Guard", lambda app: SimpleNamespace(status=lambda log_lines: status)):
+                self.assertIs(cr.guarded(None, None), expected)
+        with mock.patch("hubi6.guard.Guard", mock.Mock(side_effect=HubiError("x"))):
+            self.assertTrue(cr.guarded(None, None))
 
 
 class Switch(unittest.TestCase):

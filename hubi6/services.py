@@ -91,6 +91,10 @@ def newest_codex_file(paths, base, cwd):
     return best[1:] if best else None
 
 
+class NotReady(Unavailable):
+    """The receiver's screen would not take the message as a message."""
+
+
 class App:
     def __init__(self, config, runner=None):
         self.c = config
@@ -174,13 +178,16 @@ class App:
             raise Unavailable(f"Workload is {same[0].state.value}, not running: {same[0].record.id}")
         raise Unavailable("No such session; use hubi list")
 
-    def send(self, kind, repo, instance, text, *, enter=True):
+    def send(self, kind, repo, instance, text, *, enter=True, ready=None):
         """Deliver text to a running session by name, as if pasted, then press Enter.
 
         The pane is resolved at this moment, so restarts never strand a sender.
         The text arrives as one bracketed paste: an agent sees one message, never
         keystrokes. Control characters other than newline and tab are refused,
         because they could end the paste early and act as keys.
+
+        ready(screen, x, y) is asked right before the paste, under the same
+        lock; False means nothing is typed (NotReady).
         """
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         if not text.strip():
@@ -202,6 +209,8 @@ class App:
             # Sessions driven by tools are rarely left or stopped through Hubi:
             # note the conversation here too, so a crash or reboot resumes it.
             self.capture_conversations([w])
+            if ready and not ready(*self.tmux.screen(pane)):
+                raise NotReady("The session's input is not empty or a dialog is open; nothing sent")
             self.tmux.paste(pane, text)
             if enter:
                 # Let the agent take the paste in before the key that submits it.
@@ -468,7 +477,14 @@ class App:
     def codex_file(self, w):
         """The path of the conversation file a running Codex writes to now, or None."""
         found = self._codex_open(w)
-        return found[0] if found else None
+        return found[0] if found else self.codex_saved_file(w)
+
+    def codex_saved_file(self, w):
+        """The file of the conversation Hubi resumed this Codex in, or None: Codex may
+        open it only at the first message. A new conversation drops the binding at its start."""
+        conversation = self.store.conversation(w.record.key)
+        found = list((self.c.home/".codex/sessions").glob(f"*/*/*/rollout-*-{conversation}.jsonl")) if conversation else []
+        return str(found[0]) if len(found) == 1 else None
 
     def _codex_open(self, w):
         """(path, ID) of the conversation a running Codex writes to now, or None.
