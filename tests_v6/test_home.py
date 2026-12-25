@@ -354,6 +354,11 @@ class HomeRuntimeTests(unittest.TestCase):
         argv = [sys.executable, "-m", "hubi6"]+(["--config", config] if config else [])+list(args)
         return subprocess.run(argv, capture_output=True, text=True)
 
+    def test_the_codex_timer_command_in_a_real_process(self):
+        for words in (("codex-resume", "status"), ("codex-resume", "tick"), ("codex-update", "status"), ("restore", "status"), ("guard", "status")):
+            p = self.cli(*words)
+            self.assertEqual((p.returncode, p.stderr), (0, ""), words)
+
     def test_cli_sessions_in_home_beside_a_repository(self):
         project = repo("home-neighbour")
         p = self.cli("start", "terminal", "~")

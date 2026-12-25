@@ -279,8 +279,9 @@ def execute(args):
             text = args.message
         request = ready = None
         if args.type == "codex" and not args.no_enter:
-            from . import codex_reply, codex_resume
-            ready = codex_resume.input_empty            # never submit the owner's draft, never choose in a dialog
+            from . import codex_reply                   # never a local codex_resume here: that is the command below
+            from .codex_resume import input_empty
+            ready = input_empty                         # never submit the owner's draft, never choose in a dialog
             if not args.no_reply:
                 text, request = codex_reply.ask(app, args.repo, instance_of(args.instance), text, os.environ)
         if request:
