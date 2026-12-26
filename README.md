@@ -538,6 +538,10 @@ hubi codex-update timer off
 - Zamknięte sesje są zapisane, więc przerwane przywracanie kończy następne
   uruchomienie timera, a po restarcie hosta `hubi6-restore`. Gdy na nowej wersji
   któraś sesja od razu się kończy, Hubi wraca do starej i uruchamia je na niej.
+  Jeśli ta sama sesja nie wstaje też na starej, winna jest sesja, nie wersja:
+  Hubi próbuje aktualizacji znowu, a o sesji daje znać.
+- Zlecenie przerwane w połowie zostaje otwarte do 3 dni i przez ten czas
+  wstrzymuje aktualizację. Powód widać w menu.
   `hubi send codex` czeka, aż aktualizacja się skończy.
 - Start Codexa z Hubi czeka, aż trwająca instalacja się skończy (najwyżej
   15 min), i mówi „Trwa aktualizacja Codexa, czekam”. Codex uruchomiony ręcznie

@@ -34,7 +34,7 @@ QUIET_ATTACHED = 3600           # someone has that session open in a terminal
 READY = 60                      # a restarted Codex shows its input field within
 SETTLE = 3                      # and still runs so much later
 TRIES = 3                       # starts in a row; after that only once a night
-OWN = {"codex", "codex-code-mode-host"}
+HELPER = "codex-code-mode-host"
 
 
 def scope_processes(w, proc=Path("/proc"), cgroups=Path("/sys/fs/cgroup")):
@@ -66,14 +66,23 @@ def mcp_commands(home):
         return []
 
 
-def background(processes, servers):
-    """The name of a program Codex left running (a server, a build), None when there is none."""
+class Busy(HubiError):
+    """A session is no longer ready to be closed."""
+
+
+def background(processes, servers, main):
+    """The name of a program Codex left running (a server, a build, a `codex exec`), None when there is none.
+
+    main: the process in the session's pane, Codex itself or its node launcher."""
+    own = {main}
+    if os.path.basename((processes.get(main, (0, []))[1] or [""])[0]) != "codex":
+        own |= {pid for pid, (parent, argv) in processes.items() if parent == main and argv and os.path.basename(argv[0]) == "codex"}
     def server(argv):
         # An interpreter may stand in front: `npx x` runs as `node /…/npx x`.
         return any(argv[i:i+len(s)] == s or [os.path.basename(argv[i]), *argv[i+1:i+len(s)]] == [os.path.basename(s[0]), *s[1:]]
                    for s in servers for i in (0, 1) if len(argv) >= i+len(s))
     for pid, (parent, argv) in sorted(processes.items()):
-        if not argv or os.path.basename(argv[0]) in OWN:
+        if not argv or pid in own or os.path.basename(argv[0]) == HELPER:
             continue
         seen, at = set(), pid
         while at in processes and at not in seen and not server(processes[at][1]):
@@ -99,13 +108,19 @@ class Sessions:
             raise HubiError("Runtime state UNKNOWN; cannot resolve the pane")
         return [w for w in s.workloads if w.record.kind == "codex" and w.state in LIVE and w.session]
 
+    def look(self, w):
+        """(the session's processes, why it cannot be closed now or None)."""
+        processes = self.processes(w)
+        if processes is None:
+            return {}, "nie widać jej procesów"
+        asked = any(key_id("codex", r["codex"]["repo"], r["codex"]["instance"]) == w.record.key for r in requests(self.app.c))
+        return processes, self.obstacle(w, processes, asked)
+
     def ready(self, pids):
         """(sessions to close, None) or ([], why not now). pids: every Codex process of this user."""
-        waiting = {key_id("codex", r["codex"]["repo"], r["codex"]["instance"]) for r in requests(self.app.c)}
         found, inside = self.running(), set()
         for w in found:
-            processes = self.processes(w)
-            why = "nie widać jej procesów" if processes is None else self.obstacle(w, processes, w.record.key in waiting)
+            processes, why = self.look(w)
             if why:
                 return [], f"{label(w.record)} {why}"
             inside |= set(processes)
@@ -128,7 +143,7 @@ class Sessions:
             ended = last.get("completed_at")
             if self.now()-(ended if type(ended) in (int, float) else os.stat(file).st_mtime) < self.quiet:
                 return "dopiero skończył pracę"
-        work = background(processes, mcp_commands(app.c.home))
+        work = background(processes, mcp_commands(app.c.home), w.session.pid)
         if work:
             return f"ma coś uruchomionego w tle ({work})"
         if w.session.panes != 1:
@@ -144,48 +159,65 @@ class Sessions:
             return "nie wiadomo, do której rozmowy ma wrócić"
         return None
 
-    def entries(self, found):
-        return [{"repo": w.record.repo.path, "instance": w.record.instance, "tries": 0,
-                 "conversation": self.app.store.conversation(w.record.key)} for w in found]
+    def entries(self, found, before=()):
+        """The list to bring back: those from an earlier run that still did not start, and the ones closed now."""
+        now = [{"repo": w.record.repo.path, "instance": w.record.instance, "tries": 0,
+                "conversation": self.app.store.conversation(w.record.key)} for w in found]
+        closed = {(e["repo"], e["instance"]) for e in now}
+        return [e for e in before if (e["repo"], e["instance"]) not in closed]+now
 
     def close(self, found):
-        """Stop them; still wanted, so a host restart in between brings them back too."""
-        for w in found:
+        """Stop them; still wanted, so a host restart in between brings them back too.
+        Each is looked at again just before: someone may have typed meanwhile."""
+        for old in found:
+            w = next((w for w in self.running() if w.record.id == old.record.id), None)
+            why = self.look(w)[1] if w else "zniknął"
+            if why:
+                raise Busy(f"{label(old.record)} {why}")
             self.app.stop(w.record.id, expected=w.record.generation)
             autostart.want(self.app, w.record)
 
     def bring_back(self, entries, *, due=True):
-        """Start each again. Returns (entries that did not come back, names of those whose Codex ended by itself)."""
-        left, ended = [], []
+        """Start each again: [(entry, outcome)], outcome one of
+        "up", "asks" (it runs, but shows no empty field), "ended" (Codex ended by itself),
+        "gone" (someone stopped it meanwhile), "failed" (Hubi could not start it), "later"."""
+        out = []
         for e in entries:
-            name = Path(e["repo"]).name+("" if e["instance"] == "primary" else "/"+e["instance"])
             if e["tries"] >= TRIES and not due:
-                left.append(e)
+                out.append((e, "later"))
                 continue
             try:
                 outcome = self.start(e)
-            except (HubiError, OSError) as err:
-                outcome = f"nie wstał: {err}"
-            if outcome in ("up", "asks"):
-                if outcome == "asks":
-                    self.tell(f"Codex {name} po aktualizacji nie pokazuje pustego pola, może czekać na Twój wybór. Zajrzyj do niego.")
-                continue
-            if outcome == "ended":
-                ended.append(name)
-            e = {**e, "tries": e["tries"]+1}
-            if e["tries"] == TRIES:
-                self.tell(f"Codex {name} po aktualizacji nie wstał mimo {TRIES} prób. Uruchom go w menu Hubi.")
-            left.append(e)
-        return left, ended
+            except (HubiError, OSError):
+                outcome = "failed"
+            out.append((e, outcome))
+        return out
+
+    def left(self, results):
+        """The entries still to be started, each failure counted; the owner is told once."""
+        left = []
+        for e, outcome in results:
+            name = Path(e["repo"]).name+("" if e["instance"] == "primary" else "/"+e["instance"])
+            if outcome == "asks":
+                self.tell(f"Codex {name} po aktualizacji nie pokazuje pustego pola, może czekać na Twój wybór. Zajrzyj do niego.")
+            if outcome in ("ended", "failed"):
+                e = {**e, "tries": e["tries"]+1}
+                if e["tries"] == TRIES:
+                    self.tell(f"Codex {name} po aktualizacji nie wstał mimo {TRIES} prób. Uruchom go w menu Hubi.")
+            if outcome in ("ended", "failed", "later"):
+                left.append(e)
+        return left
 
     def find(self, e):
         key = key_id("codex", e["repo"], e["instance"])
         return next((w for w in self.app.runtime_snapshot().workloads if w.record.key == key), None)
 
     def start(self, e):
-        """"up", "asks" (it runs, but shows no empty field) or "ended"."""
+        """The outcome of one start; raises when Hubi could not start it."""
         app = self.app
         old = self.find(e)
+        if old and old.state in LIVE:
+            return "up"                                 # someone, or a host restart, was faster
         if old and old.state == State.EXITED:            # a failed try: the update itself closed the session before
             app.stop(old.record.id, expected=old.record.generation)
         try:
@@ -198,14 +230,21 @@ class Sessions:
         end = self.now()+READY
         while True:
             w = self.find(e)
-            if not w or w.state not in LIVE or not w.session:
+            if not w or w.state == State.STOPPED:
+                return "gone"
+            if w.state == State.EXITED:
                 return "ended"
-            if input_empty(*app.tmux.screen(w.session.pane)):
+            live = w.state in LIVE and w.session
+            if live and input_empty(*app.tmux.screen(w.session.pane)):
                 self.sleep(SETTLE)
                 w = self.find(e)
-                return "up" if w and w.state in LIVE else "ended"
+                if w and w.state in LIVE:
+                    return "up"
+                continue                                # ended or gone: said above
             if self.now() >= end:
-                return "asks"
+                if live:
+                    return "asks"
+                raise HubiError("State UNKNOWN; inspect/reconcile before stop")
             self.sleep(1)
 
     def close_again(self, entries):

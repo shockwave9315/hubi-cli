@@ -6,7 +6,6 @@ import datetime
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -26,11 +25,12 @@ CODEX = "/x/node_modules/@openai/codex/bin/codex"
 
 class Background(unittest.TestCase):
     def test_codex_and_its_own_helper_are_no_work(self):
-        self.assertIsNone(rs.background({10: (1, [CODEX, "--no-daemon"]), 11: (10, ["/x/codex-code-mode-host"])}, []))
+        self.assertIsNone(rs.background({10: (1, [CODEX, "--no-daemon"]), 11: (10, ["/x/codex-code-mode-host"])}, [], 10))
+        self.assertIsNone(rs.background({9: (1, ["node", "/bin/codex"]), 10: (9, [CODEX, "--no-daemon"])}, [], 9))
 
     def test_a_program_left_running_is_work(self):
-        for argv in (["npm", "run", "dev"], ["bwrap", "--ro-bind"], ["/x/codex-linux-sandbox", "sleep"], ["bash", "-lc", "make"]):
-            self.assertEqual(rs.background({10: (1, [CODEX]), 12: (10, argv)}, [["dart", "mcp-server"]]), os.path.basename(argv[0]))
+        for argv in (["npm", "run", "dev"], ["bwrap", "--ro-bind"], ["/x/codex-linux-sandbox", "sleep"], ["bash", "-lc", "make"], [CODEX, "exec", "zadanie"]):
+            self.assertEqual(rs.background({10: (1, [CODEX]), 12: (10, argv)}, [["dart", "mcp-server"]], 10), os.path.basename(argv[0]))
 
     def test_mcp_servers_from_the_settings_and_their_children_are_no_work(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -40,8 +40,8 @@ class Background(unittest.TestCase):
             self.assertEqual(rs.mcp_commands(tmp+"/none"), [])
         self.assertEqual(servers, [["dart", "mcp-server"]])
         tree = {10: (1, [CODEX]), 12: (10, ["/usr/bin/dart", "mcp-server"]), 13: (12, ["dartvm", "x"]), 14: (10, ["node", "/bin/dart", "mcp-server"])}
-        self.assertIsNone(rs.background(tree, servers))
-        self.assertEqual(rs.background({**tree, 15: (10, ["dart", "run"])}, servers), "dart")
+        self.assertIsNone(rs.background(tree, servers, 10))
+        self.assertEqual(rs.background({**tree, 15: (10, ["dart", "run"])}, servers, 10), "dart")
 
 
 class Model:
@@ -148,7 +148,7 @@ class Sessions(Fake):
                 (lambda w: rolled(w, **limit), "stoi na limicie"),
                 (lambda w: rolled(w, type="task_complete", completed_at=self.clock[0]-60), "dopiero skończył"),
                 (request, "ma zlecenie"),
-                (change(tree={1: (0, [CODEX]), 9: (1, ["npm", "run", "dev"])}), "w tle (npm)"),
+                (lambda w: vars(w).update(tree={w.session.pid: (0, [CODEX]), 99: (w.session.pid, ["npm", "run", "dev"])}), "w tle (npm)"),
                 (change(screen=DRAFT), "ma w polu tekst"),
                 (change(typed=-60), "był niedawno używany"),
                 (change(typed=-1_800_000_000), "był niedawno używany"),    # unknown: 0
@@ -253,8 +253,90 @@ class Sessions(Fake):
                 self.app, "start", lambda kind, repo, name, **kw: name == "uparty" or Model.start(self.app, kind, repo, name, **kw)):
             s = self.updater().update()
         self.assertEqual((s["result"], self.installs()), ("waiting", []))
-        self.assertIn("nie udało się zamknąć", cu.summary(s)[1])
+        self.assertIn("nie zatrzymał", cu.summary(s)[1])
         self.assertEqual(len(self.app.sessions), 2)
+
+    def test_a_session_still_down_from_before_stays_on_the_list(self):
+        self.app.add("stara")
+        real = Model.start
+        def start(kind, repo, name, **kw):
+            if name == "stara":
+                raise HubiError("tmux")
+            return real(self.app, kind, repo, name, **kw)
+        with mock.patch.object(self.app, "start", start):
+            self.updater().update()
+            self.set(latest="0.181.0")
+            self.app.add("druga", C2)
+            self.clock[0] += 86400
+            s = self.updater().update()
+        self.assertEqual((s["result"], self.installed()), ("updated", "0.181.0"))
+        self.assertEqual([(e["instance"], e["tries"]) for e in s["restarting"]], [("stara", 3)])
+        self.assertIn("ha/stara po aktualizacji jeszcze nie wstał", cu.summary(s)[1])
+        self.assertEqual(len(self.told), 1)
+
+    def test_an_interrupted_install_ends_though_the_sessions_run_again(self):
+        """The host went down during npm and hubi6-restore started Codex: this once hung forever."""
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                self.tearDown()
+                self.setUp()
+                w = self.app.add("rev", typed=-60)
+                w.typed = -60
+                (self.reg/"installed").unlink()
+                cu.write_state(self.c, {"checked": self.clock[0], "available": "0.180.0", "detail": "0.178.0 → 0.180.0", **(
+                    {"result": "broken", "broken": {"to": "0.178.0", "rejected": "0.180.0"}, "skipped": ["0.180.0"], "why": "x"} if broken else
+                    {"result": "installing", "installing": {"action": "update", "from": "0.178.0", "to": "0.180.0", "at": 1}})})
+                s = self.updater().auto()
+                self.assertIn("był niedawno używany", cu.summary(s)[1])      # the menu says what it waits for
+                self.assertEqual(self.app.log, [])
+                w.typed = -10_000
+                s = self.updater().auto()
+                self.assertEqual((s["result"], self.installed()), ("rolled_back", "0.178.0"))
+                self.assertEqual([x[:2] for x in self.app.log], [("stop", "rev"), ("want", "rev"), ("start", "rev")])
+                self.assertFalse({"restarting", "why", "installing", "broken"} & set(s))
+
+    def test_an_interrupted_install_that_is_whole_closes_nothing(self):
+        self.app.add("rev")
+        self.set(installed="0.180.0")
+        cu.write_state(self.c, {"result": "installing", "checked": self.clock[0], "detail": "x",
+                                "installing": {"action": "update", "from": "0.178.0", "to": "0.180.0", "at": 1}})
+        self.assertEqual((self.updater().auto()["result"], self.app.log), ("updated", []))
+
+    def test_a_session_that_dies_on_every_version_does_not_reject_the_new_one(self):
+        self.app.bad = {"0.178.0", "0.180.0"}
+        self.app.add("zepsuta")
+        s = self.updater().update()
+        self.assertEqual((s["result"], s["skipped"], self.installed()), ("waiting", [], "0.178.0"))
+        self.assertIn("zepsuta nie wstaje na żadnej wersji", s["why"])
+        self.clock[0] += 600
+        s = self.updater().auto()
+        self.assertEqual((s["result"], self.installed(), s.get("skipped")), ("updated", "0.180.0", []))
+        self.assertEqual([e["instance"] for e in s["restarting"]], ["zepsuta"])
+
+    def test_a_session_the_owner_stops_meanwhile_is_no_proof_and_stays_stopped(self):
+        self.app.add("rev")
+        real = self.app.start
+        def start(kind, repo, name, **kw):
+            record = real(kind, repo, name, **kw)
+            self.app.stop(record.id)
+            return record
+        with mock.patch.object(self.app, "start", start):
+            s = self.updater().update()
+        self.assertEqual((s["result"], self.installed(), self.app.sessions, self.told), ("updated", "0.180.0", {}, []))
+        self.assertNotIn("restarting", s)
+
+    def test_someone_who_types_just_before_the_stop_keeps_the_session(self):
+        self.app.add("rev")
+        u = self.updater()
+        real = u.sessions.ready
+        def ready(pids):
+            found = real(pids)
+            found[0][0].screen = DRAFT
+            return found
+        with mock.patch.object(u.sessions, "ready", ready):
+            s = u.update()
+        self.assertEqual((s["result"], self.installs(), [x for x in self.app.log if x[0] == "stop"]), ("waiting", [], []))
+        self.assertIn("ma w polu tekst", s["why"])
 
     def test_a_dialog_after_the_restart_is_told_not_undone(self):
         self.app.add("rev")
@@ -286,6 +368,10 @@ class Sessions(Fake):
         self.at(9, 40)
         self.assertIsNone(self.updater().auto())
         self.at(4, 0, day=11)
+        (self.reg/"latest").rename(self.reg/"away")                          # npm does not answer at 4:00
+        self.assertEqual(self.updater().auto()["result"], "failed")
+        (self.reg/"away").rename(self.reg/"latest")
+        self.at(4, 10, day=11)
         self.assertIsNotNone(self.updater().auto())
 
 
@@ -320,9 +406,8 @@ class RealSessions(Fake):
             self.addCleanup(t.join)
             self.assertEqual(processes(), [])
             return real(version)
-        python = os.path.basename(sys.executable)
         with mock.patch.object(rs, "input_empty", lambda *a: True), mock.patch.object(rs, "SETTLE", .2), \
-                mock.patch.object(rs, "OWN", rs.OWN | {"python3", python}), mock.patch.object(u, "try_version", slow):
+                mock.patch.object(u, "try_version", slow):
             s = u.update()
         self.assertEqual((s["result"], self.installed()), ("updated", "0.180.0"), s)
         now, = [w for w in app.runtime_snapshot().workloads if w.record.repo.path == str(path)]

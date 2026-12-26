@@ -230,8 +230,9 @@ class Updater:
         """What the timer runs every ten minutes: the state, or None when there is nothing to do."""
         from .codex_restart import TRIES
         state = read_state(self.c)
-        night = due(state, self.now())
-        if not night and state.get("result") not in ("waiting", "installing") and not any(
+        result = state.get("result")
+        night = due(state, self.now()) or result == "failed"      # npm did not answer: ask it again
+        if not night and result not in ("waiting", "installing") and not (result == "broken" and state.get("why")) and not any(
                 e["tries"] < TRIES for e in state.get("restarting", [])):
             return None
         return self.update(night=night)
@@ -248,9 +249,9 @@ class Updater:
         state.update(checked=self.now())
         try:
             if state.get("installing"):
-                return self.under_lock(state, wait, self.resume_interrupted)
+                return self.under_lock(state, wait, self.resume_interrupted, self.interrupted_but_whole)
             if state.get("broken"):
-                return self.under_lock(state, wait, self.repair)
+                return self.under_lock(state, wait, self.repair, self.repaired)
             current = self.installed()
             latest = self.latest() if night or not state.get("available") else state["available"]
             state["available"] = latest
@@ -267,28 +268,14 @@ class Updater:
             except HubiError:                         # a Codex start is under way
                 return self.save(state, **{**waiting, "why": "Codex właśnie startuje albo dostaje wiadomość"})
             try:
-                closed = False
-                if self.processes():                  # again, under the lock, just before npm
-                    try:
-                        found, why = self.sessions.ready(self.processes()) if self.sessions else ([], None)
-                    except (HubiError, OSError) as e:             # nothing was touched: a retry, not a failure
-                        found, why = [], "nie da się teraz ocenić sesji: "+failure_text(e)
-                    if not found:
-                        return self.save(state, **{**waiting, "why": why})
-                    # Noted before the first one stops: a run cut short here is completed by the next.
-                    state, closed = self.save(state, **waiting, restarting=self.sessions.entries(found)), True
-                    try:
-                        self.sessions.close(found)
-                        gone = self.gone()
-                    except (HubiError, OSError) as e:
-                        return self.come_back({**state, "why": "nie udało się zamknąć sesji: "+failure_text(e)})
-                    if not gone:
-                        return self.come_back({**state, "why": "Codex nie zakończył się po zamknięciu sesji"})
+                state, why = self.close_all({**state, **waiting})      # again, under the lock, just before npm
+                if why:
+                    return self.save(state, why=why)
                 # From here on every path ends updated, rolled_back or broken.
                 state = self.save(state, result="installing", detail=f"{current or '?'} → {latest}", why=None,
                                   installing={"action": "update", "from": current, "to": latest, "at": self.now()})
                 state = self.finish(state, current, latest, self.try_version(latest))
-                return self.come_back(state) if closed else state
+                return self.come_back(state)
             finally:
                 lock.__exit__(None, None, None)
         except (HubiError, OSError, subprocess.TimeoutExpired) as e:
@@ -304,19 +291,52 @@ class Updater:
             time.sleep(.1)
         return True
 
+    def close_all(self, state):
+        """(state, None) once no Codex runs, else (state, why not now). Under the lock."""
+        if not self.processes():
+            return state, None
+        if not self.sessions:
+            return state, "Codex działa"
+        try:
+            found, why = self.sessions.ready(self.processes())
+        except (HubiError, OSError) as e:             # nothing was touched: a retry, not a failure
+            found, why = [], "nie da się teraz ocenić sesji: "+failure_text(e)
+        if not found:
+            return state, why
+        # Noted before the first one stops: a run cut short here is completed by the next.
+        state = self.save(state, restarting=self.sessions.entries(found, state.get("restarting", [])))
+        try:
+            self.sessions.close(found)
+            why = None if self.gone() else "Codex nie zakończył się po zamknięciu sesji"
+        except Exception as e:  # noqa: BLE001 - whatever it was, the closed ones come back
+            why = failure_text(e)
+        return (state, None) if why is None else (self.come_back(state), why)
+
     def come_back(self, state, *, night=True):
-        """Start the closed sessions again, under the lock. A new version on which
-        a session ends by itself is undone, and all start on the old one."""
+        """Start the closed sessions again, under the lock.
+
+        A new version is undone when a session ends by itself on it, for the first
+        time; if it ends on the old one too, the session is at fault, not the
+        version. "unproven": installed, but no session has been started on it yet."""
         entries = state.get("restarting", [])
-        left, ended = self.sessions.bring_back(entries, due=night)
+        if not entries or not self.sessions:
+            return state
+        results = self.sessions.bring_back(entries, due=night)
         last = state.get("last_update") or {}
         old, new = last.get("from"), last.get("to")
-        if ended and state.get("result") == "updated" and old:
-            self.sessions.close_again(entries)
+        ended = [e for e, outcome in results if outcome == "ended" and not e["tries"]]
+        if ended and state.get("unproven") and old:
+            back = [e for e, outcome in results if outcome != "gone"]
+            self.sessions.close_again(back)
+            names = ", ".join(Path(e["repo"]).name+("" if e["instance"] == "primary" else "/"+e["instance"]) for e in ended)
             if self.gone():
-                state = self.go_back(state, old, new, f"sesja {', '.join(ended)} nie wstała na tej wersji")
-            left, _ = self.sessions.bring_back(entries)
-        return self.save({k: v for k, v in state.items() if k != "restarting"}, **({"restarting": left} if left else {}))
+                state = self.go_back(state, old, new, f"sesja {names} nie wstała na tej wersji")
+            results = self.sessions.bring_back(back)
+            if state.get("result") == "rolled_back" and all(outcome == "ended" for e, outcome in results if e in ended):
+                state = {**state, "result": "waiting", "detail": f"{old} → {new}", "skipped": [v for v in state["skipped"] if v != new],
+                         "why": f"sesja {names} nie wstaje na żadnej wersji; następna próba już jej nie uwzględni"}
+        left = self.sessions.left(results)
+        return self.save({k: v for k, v in state.items() if k not in ("restarting", "unproven")}, **({"restarting": left} if left else {}))
 
     def locked_return(self, state, wait, night):
         """Sessions a cut-off run left closed, or whose start failed."""
@@ -326,9 +346,11 @@ class Updater:
         except HubiError:                             # a Codex start holds it: next time
             return state
 
-    def under_lock(self, state, wait, action):
-        """Run action(state) with no Codex running and the update lock held; else leave the state as it is."""
-        if self.processes():
+    def under_lock(self, state, wait, action, settled):
+        """Run action(state) with no Codex running and the update lock held; else say why not.
+
+        settled(state): the outcome when nothing has to be installed, so nothing is closed for it."""
+        if self.processes() and not self.sessions:
             return self.save(state)
         try:
             lock = locked(self.c, exclusive=True, wait=wait)
@@ -337,11 +359,30 @@ class Updater:
             return self.save(state)
         try:
             if self.processes():
-                return self.save(state)
-            state = action(state)
-            return self.come_back(state) if state.get("restarting") and self.sessions else state
+                if not self.sessions:
+                    return self.save(state)
+                done = settled(state)
+                if done:
+                    return self.come_back(done)
+                state, why = self.close_all(state)
+                if why:
+                    return self.save(state, why=why)
+            return self.come_back(action({k: v for k, v in state.items() if k != "why"}))
         finally:
             lock.__exit__(None, None, None)
+
+    def interrupted_but_whole(self, state):
+        job = state["installing"]
+        if job.get("action") == "back" or not job.get("to") or self.problem(job["to"]):
+            return None
+        return self.finish({k: v for k, v in state.items() if k != "why"}, job.get("from"), job["to"], None)
+
+    def repaired(self, state):
+        here = state["broken"].get("to") or self.installed()
+        if not here or self.problem(here):
+            return None
+        return self.save({k: v for k, v in state.items() if k not in ("broken", "repair", "why")},
+                         result="rolled_back", detail=f"Codex {here} działa znowu (naprawiony ręcznie)")
 
     def resume_interrupted(self, state):
         """An install that ended without a result (restart, killed): finish what it was doing."""
@@ -357,19 +398,17 @@ class Updater:
 
     def repair(self, state):
         """Codex was left broken: install the version the way back aimed at."""
-        target = state["broken"].get("to")
-        here = target or self.installed()
-        if here and self.problem(here) is None:          # repaired by hand
-            target = here
-            return self.save({k: v for k, v in state.items() if k not in ("broken", "repair")},
-                             result="rolled_back", detail=f"Codex {target} działa znowu (naprawiony ręcznie)")
-        return self.return_to(state, target, state["broken"].get("rejected"), "naprawa po nieudanym powrocie")
+        done = self.repaired(state)
+        if done:
+            return done
+        return self.return_to(state, state["broken"].get("to"), state["broken"].get("rejected"), "naprawa po nieudanym powrocie")
 
     def finish(self, state, old, new, failure):
         state = {k: v for k, v in state.items() if k != "installing"}
         if failure is None:
             done = {"from": old, "to": new, "at": self.now(), "key_checked": getattr(self, "key_checked", False)}
-            return self.save(state, result="updated", detail=f"{old or '?'} → {new}", last_update=done)
+            unproven = {"unproven": True} if state.get("restarting") else {}
+            return self.save(state, result="updated", detail=f"{old or '?'} → {new}", last_update=done, **unproven)
         return self.go_back(state, old, new, failure)
 
     def back(self, *, wait=5):
@@ -455,7 +494,10 @@ def summary(state, now=None):
     if closed and result not in ("broken", "installing"):
         return "bad", f"Codex {', '.join(closed)} po aktualizacji jeszcze nie wstał; uruchom teraz: hubi codex-update now"
     if result == "broken":
-        return "bad", f"Codex może NIE DZIAŁAĆ: {detail}. Napraw: {state.get('repair', 'npm install -g '+PACKAGE)}"
+        waits = f"; naprawię sam, ale: {state['why']}" if state.get("why") else ""
+        return "bad", f"Codex może NIE DZIAŁAĆ: {detail}. Napraw: {state.get('repair', 'npm install -g '+PACKAGE)}{waits}"
+    if result == "installing" and state.get("why"):
+        return "warn", f"aktualizacja {detail} została przerwana; dokończę ją sam, ale: {state['why']}"
     if result == "installing":
         return "warn", f"aktualizacja {detail} trwa albo została przerwana; dokończ teraz: hubi codex-update now"
     if result == "rolled_back":

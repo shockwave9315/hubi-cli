@@ -314,6 +314,13 @@ class InputEmpty(unittest.TestCase):
         y = max((n for n, line in enumerate(lines) if "›" in line), default=0) if y is None else y
         return cr.input_empty("\n".join(lines)+"\n", x, y)
 
+    def test_codex_0_180(self):
+        """Lines of a real Codex 0.180, run with empty settings."""
+        rule = f"{E}[38;5;244m"+"─"*150
+        below = [rule, f"{E}[39m  {E}[38;5;223mtrial default{E}[39m · {E}[38;5;151m/repo{E}[39m", f"  {E}[1m←{E}[0m for agents · {E}[1m?{E}[0m for shortcuts"]
+        self.assertTrue(self.empty("", rule, f"{E}[1m{E}[39m›{E}[0m {E}[2mAsk Codex to do anything{E}[0m", *below))
+        self.assertFalse(self.empty("", rule, f"{E}[1m{E}[39m›{E}[0m zaczęty tekst", *below, x=15))
+
     def test_an_empty_field(self):
         self.assertTrue(self.empty(f"{E}[1m› {E}[0mzrób CP5", "", "■ You’ve hit your usage limit.", "", HINT, "", FOOTER))
         self.assertTrue(self.empty("", f"{E}[1m›{E}[0m ", "", FOOTER))
