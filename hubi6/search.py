@@ -276,7 +276,7 @@ def when(stamp):
     from zoneinfo import ZoneInfo
     try:
         return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).astimezone(ZoneInfo("Europe/Warsaw")).strftime("%d.%m.%Y %H:%M")
-    except (ValueError, OverflowError):
+    except Exception:  # noqa: BLE001 - a display detail; a host may have no time zone database
         return "?"
 
 
