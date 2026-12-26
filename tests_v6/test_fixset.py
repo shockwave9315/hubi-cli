@@ -75,12 +75,17 @@ class FixsetUnitTests(unittest.TestCase):
         # One agent is enough and gh is optional; without any agent Hubi runs, but only terminals.
         for missing, status in (('codex', 'PASS'), ('claude', 'PASS'), ('gh', 'PASS'), ('codex claude', 'WARN'), ('git', 'FAIL'),
                                 ('tmux', 'FAIL'), ('systemd-run', 'FAIL'), ('loginctl', 'FAIL')):
-            with patch('hubi6.doctor.shutil.which', side_effect=lambda name: None if name in missing.split() else '/bin/mock'), patch('hubi6.doctor.check_layout', return_value=True):
+            with patch('hubi6.doctor.shutil.which', side_effect=lambda name: None if name in missing.split() else '/bin/mock'), patch('hubi6.doctor.check_layout', return_value=True), \
+                    patch('hubi6.autostart.load', return_value={}):
                 result = doctor(app)
                 self.assertEqual(result['status'], status, missing)
                 self.assertEqual(result['ready'], status == 'PASS')
                 self.assertEqual(result['runtime_ready'], status != 'FAIL')
                 self.assertEqual(bool(result['checks']['optional_missing']), status != 'FAIL')
+        with patch('hubi6.doctor.shutil.which', side_effect=lambda name: None if name == 'codex' else '/bin/mock'), \
+                patch('hubi6.doctor.check_layout', return_value=True), patch('hubi6.autostart.load', return_value={'k': {'kind': 'codex'}}):
+            result = doctor(app)                    # its session is to come back, and the program is gone
+            self.assertEqual((result['status'], result['warnings']), ('WARN', ['agent_codex']))
 
     def test_empty_short_and_ambiguous_prefixes(self):
         from unittest.mock import Mock

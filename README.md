@@ -60,6 +60,9 @@ rozmowy; bez tego rozmowę wznowisz klawiszem `r` przy starcie.
 - `node` i `npm`, jeśli używasz Codexa: Hubi aktualizuje go przez `npm install -g`.
   Musi się to udawać bez sudo, czyli npm z nvm albo z własnym katalogiem
   (`npm config set prefix ~/.npm-global` i `~/.npm-global/bin` w PATH)
+- PATH do `claude`, `codex` i `node` wpisany w `~/.profile`, nie w `~/.bashrc` (nvm
+  dopisuje się do `~/.bashrc`, więc przenieś jego linie). Inaczej sesje nie wrócą po
+  restarcie. Sprawdzenie: `bash -lc 'command -v claude codex node'`
 - `gh` z zalogowanym kontem, jeśli chcesz listę z GitHuba
 
 Używane na co dzień na Debianie 13 z tmux 3.7, Claude Code 2.1.358 i Codexem 0.180.
@@ -68,7 +71,7 @@ Na starszych Claude Code i Codexie mogą nie działać flagi, z którymi Hubi je
 > **Uprawnienia.** Hubi uruchamia Claude z `--permission-mode bypassPermissions`:
 > Claude wykonuje polecenia i zmienia pliki **bez pytania**, z prawami Twojego konta.
 > To wygodne na osobnej maszynie do pracy, a ryzykowne na komputerze z prywatnymi
-> danymi. Jeśli wolisz, żeby pytał, zapisz przed pierwszą sesją w
+> danymi. Jeśli wolisz, żeby pytał, zapisz po instalacji, a przed pierwszą sesją, w
 > `~/.config/hubi6/config.toml`:
 >
 > ```toml
@@ -97,8 +100,8 @@ Po instalacji warto włączyć (każde osobno, wszystko jest domyślnie wyłącz
 
 ```console
 hubi restore on              # sesje wracają same po restarcie hosta
-hubi codex-resume on         # Codex rusza sam po odnowieniu limitu
-hubi codex-update timer on   # Codex się aktualizuje; bez tego zostaje na starej wersji
+hubi codex-resume on         # tylko z Codexem: rusza sam po odnowieniu limitu
+hubi codex-update timer on   # tylko z Codexem: aktualizuje się; bez tego zostaje na starej wersji
 ```
 
 Instalator zakłada:
@@ -680,3 +683,7 @@ Więcej:
   bezpieczeństwo wejścia
 - [`docs/v6/CUTOVER.md`](docs/v6/CUTOVER.md): instalacja krok po kroku, przejście
   z v5, wycofanie
+
+## Licencja
+
+[MIT](LICENSE): możesz używać, zmieniać i rozdawać. Poprawki są mile widziane jako pull request.

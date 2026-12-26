@@ -133,7 +133,7 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(len(json.loads(result.stdout)['workloads']),3)
             result=run('python3',str(bundle/'install.py'),'uninstall')
             self.assertEqual(result.returncode,2)
-            self.assertIn('Stop all v6 scopes',result.stderr)
+            self.assertIn('zatrzymaj wszystkie sesje',result.stderr)
             for identity in records:
                 result=run(str(bin_dir/'hubi6'),'inspect',identity)
                 self.assertEqual(result.returncode,0,result.stderr)
@@ -151,6 +151,16 @@ class InstallTests(unittest.TestCase):
             run('systemctl','--user','daemon-reload')
             self.assertEqual(run('systemctl','--user','enable','--now',timer.name).returncode,0)
             config.chmod(0o755)
+            # A Codex update under way: refused, and nothing is touched. Cutting npm short would leave no Codex.
+            update=units/'hubi6-codex-update.service'
+            update.write_text('[Service]\nType=oneshot\nExecStart=/bin/sleep 300\n')
+            run('systemctl','--user','daemon-reload');run('systemctl','--user','start','--no-block',update.name)
+            result=run('python3',str(bundle/'install.py'),'uninstall')
+            self.assertNotEqual(result.returncode,0);self.assertIn('trwa aktualizacja Codexa',result.stderr)
+            self.assertEqual(run('systemctl','--user','is-active',update.name).stdout.strip(),'activating')
+            self.assertEqual(run('systemctl','--user','is-active',timer.name).stdout.strip(),'active')
+            self.assertFalse(json.loads((Path.home()/'.local/share/hubi6/install.json').read_text()).get('uninstalling'))
+            run('systemctl','--user','stop',update.name)
             result=run('python3',str(bundle/'install.py'),'uninstall')
             self.assertEqual(result.returncode,0,result.stderr);installed=False
             self.assertFalse(list(units.glob('hubi6-*')))

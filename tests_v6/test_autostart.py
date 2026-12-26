@@ -328,7 +328,7 @@ class Unit(unittest.TestCase):
         (Path(shell)/"codex").write_text("#!/bin/sh\n")
         (Path(shell)/"codex").chmod(0o755)
         with mock.patch.dict("os.environ", PATH=shell):        # here it works, after a restart it would not
-            with self.assertRaisesRegex(HubiError, "Program unavailable: codex"):
+            with self.assertRaisesRegex(HubiError, "login shell PATH: codex"):
                 autostart.switch(self.app, True, run=self.fake_run, path=str(self.bin))
         self.assertFalse(autostart.enabled(self.app.c))
 
@@ -339,7 +339,7 @@ class Unit(unittest.TestCase):
             self.assertTrue(autostart.enabled(self.app.c))
             autostart.switch(self.app, False, run=self.fake_run)
             with mock.patch.object(autostart, "load", return_value={"k": {"kind": "codex"}}):
-                with self.assertRaisesRegex(HubiError, "Program unavailable: codex"):
+                with self.assertRaisesRegex(HubiError, "login shell PATH: codex"):
                     autostart.switch(self.app, True, run=self.fake_run, path=str(self.bin))
 
 

@@ -57,9 +57,37 @@ def remove_helpers(units):
     """The units Hubi writes itself (`hubi restore on` and the Codex timers): they call the program being removed."""
     present = [name for name in HELPERS if (units/name).is_file()]
     if present:
-        run("systemctl", "--user", "disable", "--now", *present, check=False)
+        run("systemctl", "--user", "disable", *present, check=False)
         for name in present:
             (units/name).unlink(missing_ok=True)
+        print("Usunięto też: "+", ".join(present))
+
+
+def codex_quiet(c):
+    """Never in the middle of a Codex update: stopping it would cut npm short, and removing Hubi's state would lose the way back."""
+    from hubi6.codex_update import read_state
+    from hubi6.core.model import HubiError
+    state = run("systemctl", "--user", "show", "-p", "ActiveState", "--value", "hubi6-codex-update.service", check=False).stdout.strip()
+    if state in ("active", "activating", "deactivating"):
+        raise HubiError("trwa aktualizacja Codexa; spróbuj za kilka minut")
+    if read_state(c).get("installing"):
+        raise HubiError("aktualizacja Codexa została przerwana w połowie; dokończ ją: hubi6 codex-update now")
+
+
+def quiet_for_removal(c, units):
+    """No session and no Codex update, and nothing left that could start one. Timers back on when it is refused."""
+    codex_quiet(c)
+    timers = [name for name in HELPERS if name.endswith(".timer") and (units/name).is_file()
+              and run("systemctl", "--user", "is-active", name, check=False).stdout.strip() == "active"]
+    if timers:
+        run("systemctl", "--user", "stop", *timers, check=False)
+    try:
+        codex_quiet(c)                       # one may have begun just before its timer stopped
+        zero_state(c)
+    except Exception:
+        if timers:
+            run("systemctl", "--user", "start", *timers, check=False)
+        raise
 
 
 def reachable():
@@ -79,17 +107,17 @@ def zero_state(c):
     from hubi6.core.model import HubiError
     units = run("systemctl", "--user", "show", "hubi6-*.scope", "--property="+PROPERTIES)
     if any(u.live or u.active == "unknown" for u in parse_units(units.stdout).values()):
-        raise HubiError("Stop all v6 scopes before install/uninstall")
+        raise HubiError("najpierw zatrzymaj wszystkie sesje Hubi (d w menu albo hubi6 stop)")
     service = run("systemctl", "--user", "is-active", "hubi6-tmux.service", check=False)
     if c.socket.exists() or service.returncode == 0:
         clients = run("tmux", "-N", "-S", str(c.socket), "list-clients", "-F", "#{client_pid}", check=False)
         if clients.stdout.strip():
-            raise HubiError("Detach all v6 clients before install/uninstall")
+            raise HubiError("najpierw wyjdź ze wszystkich sesji Hubi, także w innych oknach")
         tmux = run("tmux", "-N", "-S", str(c.socket), "list-sessions", "-F", "#{session_name}", check=False)
         if tmux.stdout.strip() or tmux.returncode and tmux.stderr.strip() != "no server running on "+str(c.socket):
             # Empty-server tmux versions report "no sessions" or "no current target".
             if tmux.stdout.strip() or tmux.stderr.strip() not in ("no sessions", "no current target"):
-                raise HubiError("Remove all v6 sessions/clients before install/uninstall; inventory unavailable or nonempty")
+                raise HubiError("w Hubi są jeszcze sesje albo nie da się tego sprawdzić; zatrzymaj je i sprawdź: hubi6 list")
 
 
 def main():
@@ -117,6 +145,7 @@ def main():
     units = c.home/".config/systemd/user"
     zero_state(c)
     if args.action == "install":
+        codex_quiet(c)
         if run("systemctl", "--user", "is-active", "hubi-tmux.service", check=False).returncode == 0:
             raise HubiError("v5 runtime is active; follow the clean cutover runbook first")
         if prefix == bundle:
@@ -125,7 +154,7 @@ def main():
             raise HubiError("Build a fresh v6 bundle before installing")
         source = json.loads((bundle/"SOURCE.json").read_text())
         if source['dirty'] and not args.allow_dirty:
-            raise HubiError("Dirty development bundle; build from clean source or explicitly use --allow-dirty")
+            raise HubiError("paczka zbudowana z niezacommitowanych zmian; zbuduj ją z czystego kodu (--allow-dirty tylko do prób)")
         for name, expected in source['files'].items():
             if name == 'tools/build_v6.py':
                 continue
@@ -134,11 +163,12 @@ def main():
                 raise HubiError("Bundle source hash mismatch: "+name)
         previous = private_json(manifest) if manifest.exists() else {}
         if previous.get("uninstalling"):
-            raise HubiError("Finish the interrupted uninstall before installing again")
+            raise HubiError("poprzednie odinstalowanie zostało przerwane; dokończ je: install.py uninstall")
         private_dir(registry, create=True)
         bin_dir.mkdir(parents=True, exist_ok=True)
         config.mkdir(parents=True, exist_ok=True, mode=0o700)
-        config.chmod(0o700)                  # made by hand before the install (config.toml) it is often 0755
+        if not config.is_symlink():
+            config.chmod(0o700)              # made by hand before the install (config.toml) it is often 0755
         units.mkdir(parents=True, exist_ok=True)
         run("systemctl", "--user", "stop", "hubi6-tmux.service", check=False)
         if prefix.exists():
@@ -175,6 +205,7 @@ def main():
             print("Hubi jest już odinstalowane")
             return 0
         private_dir(registry)
+        quiet_for_removal(c, units)
         if config.is_dir() and not config.is_symlink():
             config.chmod(0o700)              # refused later, it would leave half an uninstall
         data = private_json(manifest)
