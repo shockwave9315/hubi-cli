@@ -19,6 +19,7 @@ import contextlib
 import fcntl
 import hashlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -36,9 +37,12 @@ VERSION = "0.53.0"
 SUMS = {"x86_64": ("amd64", "875b6d56302733ed0360ab4a1bf08f61bd3133423f61fd713331d77e977bffc6"),
         "aarch64": ("arm64", "4721c9592771db7bd7a62ff34a1495470c122c5ac45ccf2ed6164fe737921f41")}
 URL = "https://github.com/kenn-io/agentsview/releases/download/v{v}/agentsview_{v}_linux_{arch}.tar.gz"
+PAGES = 10                                             # of 500 matches; a word found more often says so
 LARGEST = 300 << 20                                    # the archive is about 60 MB
 SPACE = 2 << 30                                        # program 213 MB, index about as large as the transcripts' text
 SPOT = re.compile(r"((?:[a-z]+:)?[0-9A-Za-z][0-9A-Za-z_.-]*)(?::(\d+))?")
+# Hubi and other sessions type into a session too, and its transcript records that as the user's words.
+RELAYED = re.compile(r"\A\s*(?:Tu |\[Hubi|\[podmiana Hubi)|\[Hubi, (?:zlecenie|odpowiedź)|\(wiadomość automatyczna|<cross-session-message|\[Cross-session")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
@@ -55,7 +59,8 @@ def program(c):
 
 
 def enabled(c):
-    return program(c).is_file()
+    """Turned on, also when this Hubi wants a newer program than the one downloaded."""
+    return any(folder(c).glob("agentsview-*"))
 
 
 def plain(text):
@@ -210,27 +215,44 @@ class Index:
         return done.stdout
 
     def data(self, key, args, subject):
+        """(the items, the cursor of the next page or None)."""
         try:
-            found = json.loads(self.ask(*args, "--json", "--", subject))[key]     # "--": the subject may look like an option
+            answer = json.loads(self.ask(*args, "--json", "--", subject))     # "--": the subject may look like an option
+            found = answer[key]
         except (ValueError, KeyError, TypeError) as e:
             raise SearchError("agentsview odpowiedział w nieznanym formacie") from e
-        return [x for x in found or [] if isinstance(x, dict)]
+        return [x for x in found or [] if isinstance(x, dict)], answer.get("next_cursor") or None
 
 
 @contextlib.contextmanager
 def opened(c):
     if not enabled(c):
         raise SearchError("szukanie jest wyłączone; włącz: hubi search --on")
+    if not program(c).is_file():
+        raise SearchError("ta wersja Hubi potrzebuje nowszego programu do szukania; pobierz: hubi search --on")
     with locked(c), Index(c) as index:
         yield index
 
 
-def owners(m):
-    """Typed by the owner, as far as the transcript tells: not a hook, a tool or another session."""
+def typed(m):
+    """Typed into the session: by the owner, but also by Hubi or another session (`hubi send`)."""
     return m.get("role") == "user" and not m.get("is_system")
 
 
+def relayed(text):
+    """Text that itself says it comes from Hubi or another session."""
+    return bool(RELAYED.search(str(text)))
+
+
+def message(index, m):
+    """The whole text of a match: the mark of a relayed message is often outside the snippet."""
+    found, _ = index.data("messages", ["session", "messages", "--around", str(m.get("ordinal")), "--before", "0", "--after", "0"],
+                          str(m.get("session_id")))
+    return next((x.get("content", "") for x in found if x.get("ordinal") == m.get("ordinal")), "")
+
+
 def find(c, words, *, mine=False, everything=False, repo=None, since=None, count=10):
+    """(matches, whether there were more than looked at)."""
     args = ["session", "search", "--limit", "500", "--include-one-shot"]
     if not everything:
         args += ["--in", "messages", "--exclude-system"]
@@ -238,13 +260,22 @@ def find(c, words, *, mine=False, everything=False, repo=None, since=None, count
         args += ["--project", re.sub(r"[^0-9A-Za-z]+", "_", repo)]
     if since:
         args += ["--since", since]
+    if mine:
+        args += ["--agent", "claude"]                  # what reaches Codex is mostly sent by other sessions
     with opened(c) as index:
-        found = index.data("matches", args, words)
-    found = [m for m in found if not mine or owners(m)]
-    # agentsview lists sessions newest first, but each from its oldest message.
-    found.sort(key=lambda m: str(m.get("timestamp", "")), reverse=True)
-    found.sort(key=lambda m: (words.lower() not in plain(m.get("snippet", "")).lower(), -(m.get("matched_words") or 0)))
-    return found[:count]
+        found, cursor = index.data("matches", args, words)
+        for _ in range(PAGES-1):
+            if not cursor:
+                break
+            more, cursor = index.data("matches", [*args, "--cursor", str(cursor)], words)
+            found += more
+        # agentsview lists sessions newest first, but each from its oldest message.
+        found.sort(key=lambda m: str(m.get("timestamp", "")), reverse=True)
+        found.sort(key=lambda m: (words.lower() not in plain(m.get("snippet", "")).lower(), -(m.get("matched_words") or 0)))
+        if mine:
+            own = (m for m in found if typed(m) and not relayed(m.get("snippet", "")) and not relayed(message(index, m)))
+            found = list(itertools.islice(own, count))
+    return found[:count], bool(cursor)
 
 
 def show(c, spot, around=2):
@@ -255,7 +286,7 @@ def show(c, spot, around=2):
     args += ["--around", match[2], "--before", str(around), "--after", str(around)] if match[2] else [
         "--direction", "desc", "--limit", str(2*around+1)]
     with opened(c) as index:
-        found = index.data("messages", args, match[1])
+        found, _ = index.data("messages", args, match[1])
     agent = "codex" if match[1].startswith("codex:") else "claude"
     return [{"agent": agent, **m} for m in sorted(found, key=lambda m: m.get("ordinal", 0))]
 
@@ -263,8 +294,8 @@ def show(c, spot, around=2):
 # ---- what the owner sees
 
 def who(m):
-    if owners(m):
-        return "Ty"
+    if typed(m):
+        return "inna sesja albo automat" if relayed(m.get("content") or m.get("snippet", "")) else "wpisane"
     if m.get("role") == "assistant":
         return {"codex": "Codex", "claude": "Claude"}.get(m.get("agent"), plain(m.get("agent") or "agent"))
     return "system"
@@ -299,7 +330,7 @@ def conversation(found, longest=2000):
 def switch(c, on, say=print, *, install=install):
     if on:
         with locked(c):
-            if not enabled(c):
+            if not program(c).is_file():
                 say(f"Pobieram agentsview {VERSION}…")
                 install(c)
             say("Buduję spis rozmów (pierwszy raz do kilku minut)…")

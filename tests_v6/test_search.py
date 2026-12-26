@@ -37,11 +37,25 @@ if args[0] == "serve":
 if not os.path.exists(up):
     sys.exit(1)
 if args[:2] == ["session", "search"]:
-    print(open(os.path.join(data, "matches")).read())
+    raw = open(os.path.join(data, "matches")).read()
+    if not raw.startswith("{"):
+        print(raw)
+        sys.exit()
+    answer = json.loads(raw)
+    page = int(args[args.index("--cursor")+1]) if "--cursor" in args else 0
+    pages = os.path.join(data, "pages")
+    if os.path.exists(pages) and page < int(open(pages).read()):
+        answer["next_cursor"] = page+1
+    print(json.dumps(answer))
 elif args[:2] == ["session", "messages"]:
     if args[-1] == "brak":
         sys.stderr.write('{"error":"not_found","message":"session not found: brak"}')
         sys.exit(1)
+    texts = os.path.join(data, "texts")
+    if os.path.exists(texts):
+        at = args[args.index("--around")+1]
+        print(json.dumps({"messages": [{"ordinal": int(at), "content": json.load(open(texts))[at]}]}))
+        sys.exit()
     print(json.dumps({"messages": [{"ordinal": 8, "role": "assistant", "content": "po\x1b[31m", "timestamp": "2026-12-26T22:13:00Z"},
                                    {"ordinal": 7, "role": "user", "content": "x"*2500, "timestamp": "2026-12-26T22:12:00Z"}]}))
 ''' % sys.executable
@@ -115,7 +129,7 @@ class Search(unittest.TestCase):
     def test_the_program_runs_only_during_the_search_and_without_a_network(self):
         self.on([match("limit", "2026-12-26T22:12:00Z")])
         with mock.patch.dict(os.environ, {"GH_TOKEN": "tajne"}):
-            self.assertEqual(len(search.find(self.c, "limit")), 1)
+            self.assertEqual(len(search.find(self.c, "limit")[0]), 1)
         self.assertFalse((self.data/"up").exists())    # ended, and by a signal it could answer
         calls = self.calls()
         serve = [a for a, _ in calls if a[0] == "serve"]
@@ -141,14 +155,43 @@ class Search(unittest.TestCase):
     def test_exact_text_first_then_the_newest(self):
         self.on([match("limit i Codex", "2026-12-01T10:00:00Z", words=2), match("limit Codexa stary", "2026-12-01T10:00:00Z", words=2),
                  match("LIMIT CODEXA nowy", "2026-12-20T10:00:00Z", words=2), match("sam limit", "2026-12-26T10:00:00Z", words=1)])
-        self.assertEqual([m["snippet"] for m in search.find(self.c, "limit Codexa")],
+        self.assertEqual([m["snippet"] for m in search.find(self.c, "limit Codexa")[0]],
                          ["LIMIT CODEXA nowy", "limit Codexa stary", "limit i Codex", "sam limit"])
-        self.assertEqual(len(search.find(self.c, "limit Codexa", count=2)), 2)
+        self.assertEqual(len(search.find(self.c, "limit Codexa", count=2)[0]), 2)
 
-    def test_mine_leaves_out_claude_and_other_sessions(self):
-        self.on([match("moje", "2026-12-26T22:12:00Z"), match("claude", "2026-12-26T22:12:00Z", role="assistant"),
-                 match("hook", "2026-12-26T22:12:00Z", system=True)])
-        self.assertEqual([m["snippet"] for m in search.find(self.c, "x", mine=True)], ["moje"])
+    def test_mine_leaves_out_claude_other_sessions_and_hubi(self):
+        self.on([match("moje", "2026-12-26T22:12:00Z", ordinal=1), match("claude", "2026-12-26T22:12:00Z", role="assistant"),
+                 match("hook", "2026-12-26T22:12:00Z", system=True), match("Tu claude/master. Zgoda", "2026-12-26T22:13:00Z", ordinal=2),
+                 match("Zgoda: zrób to", "2026-12-26T22:14:00Z", ordinal=3)])
+        # The mark stands at the end of the message, outside the snippet.
+        (self.data/"texts").write_text(json.dumps({"1": "moje, całe", "3": "Zgoda: zrób to\n[Hubi, zlecenie 0123456789]"}))
+        found, cut = search.find(self.c, "x", mine=True)
+        self.assertEqual(([m["snippet"] for m in found], cut), (["moje"], False))
+        asked = next(a for a, _ in self.calls() if a[:2] == ["session", "search"])
+        self.assertEqual(asked[asked.index("--agent")+1], "claude")
+
+    def test_who_typed_it_is_never_said_to_be_the_owner(self):
+        typed = {"role": "user", "content": "wgraj"}
+        self.assertEqual(search.who(typed), "wpisane")
+        for text in ("Tu automat: gotowe", "Zrób to [Hubi, odpowiedź na zlecenie 0123456789]", "Limit wrócił (wiadomość automatyczna od Hubi)."):
+            self.assertEqual(search.who({**typed, "content": text}), "inna sesja albo automat")
+        self.assertEqual(search.who({**typed, "is_system": True}), "system")
+
+    def test_further_pages_are_read_and_a_cut_is_said(self):
+        self.on([match("a", "2026-12-26T22:12:00Z")])
+        (self.data/"pages").write_text("2")
+        found, cut = search.find(self.c, "x")
+        self.assertEqual((len(found), cut), (3, False))
+        (self.data/"pages").write_text("99")
+        found, cut = search.find(self.c, "x", count=100)
+        self.assertEqual((len(found), cut), (search.PAGES, True))
+
+    def test_a_newer_pinned_version_asks_for_the_download_and_stays_on(self):
+        self.on()
+        search.program(self.c).rename(search.folder(self.c)/"agentsview-0.1.0")
+        self.assertTrue(search.enabled(self.c))
+        with self.assertRaisesRegex(search.SearchError, "hubi search --on"):
+            search.find(self.c, "x")
 
     def test_a_program_that_does_not_start_is_reported_and_leaves_nothing(self):
         self.on()
@@ -156,7 +199,7 @@ class Search(unittest.TestCase):
         with self.assertRaisesRegex(search.SearchError, "serve.log"):
             search.find(self.c, "x")
         (self.data/"broken").unlink()
-        self.assertEqual(search.find(self.c, "x"), [])  # the lock is free again
+        self.assertEqual(search.find(self.c, "x"), ([], False))  # the lock is free again
 
     def test_a_killed_search_leaves_no_server(self):
         self.on()
@@ -184,8 +227,8 @@ class Search(unittest.TestCase):
 
     def test_lines_have_polish_time_the_place_and_no_terminal_controls(self):
         self.on([match("a\x1b]0;tytuł\x07 b\nc", "2026-12-26T22:12:09Z")])
-        text = "\n".join(search.lines(search.find(self.c, "x")))
-        self.assertEqual(text, "26.12.2026 23:12  Ty  praca-master  s1:5\n    a]0;tytuł b c")
+        text = "\n".join(search.lines(search.find(self.c, "x")[0]))
+        self.assertEqual(text, "26.12.2026 23:12  wpisane  praca-master  s1:5\n    a]0;tytuł b c")
 
     def test_show_reads_around_the_place(self):
         self.on()

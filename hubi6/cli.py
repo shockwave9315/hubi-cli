@@ -146,7 +146,7 @@ def parser():
                        description="Wypisuje, kto to napisał, kiedy, w której sesji i gdzie: ID:NUMER. Pokaż to miejsce: --show ID:NUMER. "
                                    "Szuka agentsview (MIT), tylko na tym hoście; działa tylko na czas szukania.")
     c.add_argument("words", nargs="*", metavar="SŁOWA", help="czego szukać; dokładny tekst jest na początku wyników")
-    c.add_argument("--mine", action="store_true", help="tylko to, co napisał właściciel")
+    c.add_argument("--mine", action="store_true", help="tylko to, co wpisano do sesji Claude, bez znanych wiadomości innych sesji i automatów")
     c.add_argument("--all", action="store_true", help="także wyniki narzędzi, wiadomości systemowe i od innych sesji")
     c.add_argument("--repo", metavar="REPO", help="tylko rozmowy z tego repozytorium")
     c.add_argument("--since", metavar="OKRES", help="tylko sesje czynne od: 12h, 14d, 2w albo RRRR-MM-DD")
@@ -533,11 +533,14 @@ def search(app, args):
         elif not words:
             raise se.SearchError("podaj, czego szukać, np. hubi search \"limit Codexa\"")
         else:
-            found = se.find(app.c, words, mine=args.mine, everything=args.all, repo=args.repo, since=args.since,
+            found, cut = se.find(app.c, words, mine=args.mine, everything=args.all, repo=args.repo, since=args.since,
                             count=max(1, min(10 if args.n is None else args.n, 200)))
             for line in se.lines(found):
                 print(line)
-            print("Pokaż miejsce: hubi search --show ID:NUMER" if found else "Nic nie znaleziono.")
+            print("Pokaż miejsce: hubi search --show ID:NUMER" if found else "Nic nie znaleziono."
+                  +(f" Sprawdź też nazwę repo: {args.repo}" if args.repo else ""))
+            if cut:
+                print("To słowo pada bardzo często, najstarsze miejsca pominięto; dodaj słowa, --repo albo --since.")
     except se.SearchError as e:
         print(f"Hubi: {e}", file=sys.stderr)
         return 2

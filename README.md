@@ -277,7 +277,7 @@ to znaleźć.
 ```console
 hubi search --on                      # raz: pobiera program i buduje spis (ok. 1 min, ok. 1 GB)
 hubi search "limit Codexa"            # dokładny tekst na górze, potem najnowsze
-hubi search --mine "wgraj"            # tylko to, co napisałeś Ty
+hubi search --mine "wgraj"            # tylko to, co wpisano do sesji Claude
 hubi search --repo tv --since 14d "remote control"
 hubi search --show ID:NUMER           # rozmowa w tym miejscu (ID:NUMER z wyniku)
 hubi search --all "LAB GREEN"         # także wyniki narzędzi i wiadomości systemowe
@@ -292,8 +292,9 @@ hubi search --off                     # wyłącz i usuń spis; rozmowy zostają
 - Spis leży w `~/.cache/hubi6/search` (tylko dla właściciela konta). Zawiera treść
   rozmów, więc także to, co w nich wklejono. W wynikach szukania agentsview
   zasłania rozpoznane hasła i klucze, `--show` pokazuje tekst w całości.
-- „Ty” to wiadomości wpisane jako użytkownik, więc także teksty wklejone i wysłane
-  przez `hubi send`.
+- „wpisane” to wiadomości wpisane do sesji: Twoje, ale też teksty wklejone i wysłane
+  przez `hubi send`. `--mine` pomija Codexa i wiadomości, po których widać, że wysłała
+  je inna sesja albo automat; reszty nie da się odróżnić, więc sprawdź przez `--show`.
 - Sesje Claude dostają zasadę o szukaniu od następnego startu.
 
 ### Codex rusza sam po limicie
