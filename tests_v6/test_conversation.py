@@ -500,6 +500,18 @@ class ConversationRuntimeTests(unittest.TestCase):
         back, _ = self.run_agent(resume=True)
         self.assertNotIn("--previous", command(back))      # the same conversation goes on
 
+    def test_a_session_is_told_about_search_only_when_it_is_on(self):
+        from hubi6 import search
+        command = lambda args: json.loads(args[args.index("--settings")+1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        first, _ = self.run_agent()
+        self.assertNotIn("--search", command(first))
+        program = search.program(self.app.c)
+        program.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.addCleanup(shutil.rmtree, program.parent)
+        program.write_text("")
+        second, _ = self.run_agent()
+        self.assertTrue(command(second).endswith(" --search on"), command(second))
+
     def test_resume_renames_to_the_hubi_name(self):
         first, _ = self.run_agent()
         (self.projects/(first[-1]+".jsonl")).write_text("{}\n")

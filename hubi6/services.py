@@ -405,7 +405,7 @@ class App:
         name "c" both make "a-b-c". The flags survive Claude's own in-place
         restart (tested on 2.1.357 -> 2.1.358): --settings stays in its argv and
         the name stays in the transcript."""
-        from . import light
+        from . import light, search
         from .role_hook import session_name
         name = session_name(repo, display_name(instance), self.c.home)
         settings = light.settings(self.c.config_base, repo)
@@ -425,7 +425,8 @@ class App:
             command = shlex.join([sys.executable, "-I", str(hook), "--roles", str(self.c.config_base/"roles"),
                                   "--bind", str(self.c.conversations/(key+".json")),
                                   "--summary", str(self.c.state_base/"summaries"/(key+".md")),
-                                  *(["--previous", previous] if previous else [])])
+                                  *(["--previous", previous] if previous else []),
+                                  *(["--search", "on"] if search.enabled(self.c) else [])])
             hooks = {event: [{"hooks": [{"type": "command", "command": command}]}]
                      for event in ("SessionStart", "PostCompact")}
             # Exit 2 there means "do not compact": a missing script must not make a conversation grow to the end.

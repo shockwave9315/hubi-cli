@@ -142,6 +142,19 @@ def parser():
                                    "z PATH Twojej powłoki logowania.")
     c.add_argument("action", nargs="?", default="status", choices=["status", "now", "on", "off"],
                    help="status (domyślnie), now = wznów teraz brakujące, on/off = po restarcie hosta")
+    c = sub.add_parser("search", help="szukaj w dawnych rozmowach Claude i Codexa",
+                       description="Wypisuje, kto to napisał, kiedy, w której sesji i gdzie: ID:NUMER. Pokaż to miejsce: --show ID:NUMER. "
+                                   "Szuka agentsview (MIT), tylko na tym hoście; działa tylko na czas szukania.")
+    c.add_argument("words", nargs="*", metavar="SŁOWA", help="czego szukać; dokładny tekst jest na początku wyników")
+    c.add_argument("--mine", action="store_true", help="tylko to, co napisał właściciel")
+    c.add_argument("--all", action="store_true", help="także wyniki narzędzi, wiadomości systemowe i od innych sesji")
+    c.add_argument("--repo", metavar="REPO", help="tylko rozmowy z tego repozytorium")
+    c.add_argument("--since", metavar="OKRES", help="tylko sesje czynne od: 12h, 14d, 2w albo RRRR-MM-DD")
+    c.add_argument("-n", type=int, metavar="LICZBA", help="ile wyników (domyślnie 10); z --show: ile wiadomości przed i po (domyślnie 2)")
+    act = c.add_mutually_exclusive_group()
+    act.add_argument("--show", metavar="ID:NUMER", help="pokaż rozmowę w tym miejscu")
+    act.add_argument("--on", action="store_true", help="włącz: pobierz agentsview i zbuduj spis rozmów (ok. 1 GB)")
+    act.add_argument("--off", action="store_true", help="wyłącz i usuń spis; rozmowy zostają")
     c = sub.add_parser("github", help="repozytoria na GitHubie")
     g = c.add_subparsers(dest="github_command", required=True, parser_class=polish)
     ls = g.add_parser("list", help="lista repozytoriów")
@@ -214,8 +227,9 @@ def execute(args):
         logger.setLevel(logging.DEBUG)
         logger.addHandler(handler)
     # Read-only commands never create state, config, logs, locks or runtime dirs.
+    # search writes only its own index in the cache.
     # send writes nothing but its per-session lock and, to Codex from a session, the open request (codex_reply); no log.
-    if args.command not in ("list", "doctor", "inspect", "pane", "send"):
+    if args.command not in ("list", "doctor", "inspect", "pane", "send", "search"):
         app.c.prepare()
         handler = RotatingFileHandler(app.c.state_base/"hubi6.log", maxBytes=1048576, backupCount=3)
         logging.getLogger("hubi6").addHandler(handler)
@@ -325,6 +339,8 @@ def execute(args):
         return restore(app, args)
     elif args.command == "notify":
         return notify(app, args)
+    elif args.command == "search":
+        return search(app, args)
     elif args.command == "github":
         from .github import GitHub
         gh = GitHub(app)
@@ -498,6 +514,33 @@ def notify(app, args):
         print(f"Hubi: nie wysłano na telefon: {e}", file=sys.stderr)
         return 2
     print("Wysłano na telefon właściciela.")
+    return 0
+
+
+def search(app, args):
+    from . import search as se
+    words = " ".join(args.words).strip()
+    try:
+        if args.on or args.off:
+            if words:
+                raise se.SearchError("--on i --off nie biorą słów")
+            se.switch(app.c, args.on)
+        elif args.show:
+            if words:
+                raise se.SearchError("--show nie bierze słów")
+            for line in se.conversation(se.show(app.c, args.show, max(0, min(2 if args.n is None else args.n, 20)))):
+                print(line)
+        elif not words:
+            raise se.SearchError("podaj, czego szukać, np. hubi search \"limit Codexa\"")
+        else:
+            found = se.find(app.c, words, mine=args.mine, everything=args.all, repo=args.repo, since=args.since,
+                            count=max(1, min(10 if args.n is None else args.n, 200)))
+            for line in se.lines(found):
+                print(line)
+            print("Pokaż miejsce: hubi search --show ID:NUMER" if found else "Nic nie znaleziono.")
+    except se.SearchError as e:
+        print(f"Hubi: {e}", file=sys.stderr)
+        return 2
     return 0
 
 
