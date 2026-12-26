@@ -200,6 +200,14 @@ class App:
             raise HubiError("Message is longer than 64 KiB")
         if any((ord(c) < 32 and c not in "\n\t") or 127 <= ord(c) < 160 for c in text):
             raise HubiError("Message contains control characters")
+        if kind == "codex":
+            # An update may be closing or starting it: the message waits, never gets lost in between.
+            from .codex_update import start_lock
+            with start_lock(self.c):
+                return self._send(kind, repo, instance, text, enter, ready)
+        return self._send(kind, repo, instance, text, enter, ready)
+
+    def _send(self, kind, repo, instance, text, enter, ready):
         w = self.pane(kind, repo, instance)
         # One sender per session from paste to Enter: two messages sent at the
         # same moment would otherwise merge into one. Not the lifecycle lock.
@@ -234,8 +242,9 @@ class App:
         """A progress note while a command waits (the menu shows its own)."""
         print(text, file=sys.stderr, flush=True)
 
-    def start(self, kind, repo, instance="primary", resume=False):
-        if kind == "codex":
+    def start(self, kind, repo, instance="primary", resume=False, *, update_lock=True):
+        """update_lock=False: only for the update itself, which holds that lock."""
+        if kind == "codex" and update_lock:
             # A Codex update replaces the program Codex runs from; a start waits
             # for it instead of failing with a missing program (codex_update).
             from .codex_update import WAIT_NOTICE, start_lock

@@ -515,20 +515,30 @@ Codex startuje bez okna aktualizacji (`check_for_update_on_startup=false`). W ty
 oknie domyślne jest „Update now”, więc każdy Enter, także z `hubi send` albo od
 strażnika, instalował aktualizację i zamykał Codexa razem z sesją.
 
-Aktualizuje go Hubi, tylko gdy żaden Codex nie działa:
+Aktualizuje go Hubi, gdy żaden Codex nie pracuje. Wolne sesje na chwilę zamyka i
+przywraca w tych samych rozmowach:
 
 ```console
 hubi codex-update              # stan: wersja, ostatnia próba, pominięte wersje
-hubi codex-update now          # zaktualizuj teraz (odmawia, gdy Codex działa)
+hubi codex-update now          # zaktualizuj teraz (odmawia, gdy Codex pracuje)
 hubi codex-update back         # wróć do poprzedniej wersji; ta zostaje pominięta
-hubi codex-update timer on     # co noc o 4:00 czasu polskiego (timer systemd użytkownika)
+hubi codex-update timer on     # o 4:00 czasu polskiego, potem co 10 min, aż się uda
 hubi codex-update timer off
 ```
 
 - `npm install -g` podmienia pliki, z których działający Codex korzysta, więc
-  przy działającym Codexie (dowolnym procesie `codex` tego użytkownika, także
-  spoza Hubi) aktualizacja czeka do następnej nocy, a menu pokazuje „czeka na
-  zamknięcie Codexa”.
+  żaden nie może wtedy działać. Hubi zamyka swoje sesje Codexa tylko wtedy, gdy
+  każda z nich jest wolna: nie pracuje, nic nie zostawiła w tle, nie ma zlecenia
+  od innej sesji, nie stoi na limicie, ma puste pole i od 15 min nikt w niej nie
+  pisał ani nie skończyła się tura (60 min, gdy jest otwarta w terminalu). Przy
+  `now` wystarczą 1 i 10 min. Po `/new`, w którym jeszcze nic nie napisano, sesja
+  wraca do poprzedniej rozmowy.
+- Gdy choć jedna nie jest wolna albo Codex działa poza Hubi, nic nie jest
+  zamykane. Menu podaje powód, a timer próbuje znowu co 10 min.
+- Zamknięte sesje są zapisane, więc przerwane przywracanie kończy następne
+  uruchomienie timera, a po restarcie hosta `hubi6-restore`. Gdy na nowej wersji
+  któraś sesja od razu się kończy, Hubi wraca do starej i uruchamia je na niej.
+  `hubi send codex` czeka, aż aktualizacja się skończy.
 - Start Codexa z Hubi czeka, aż trwająca instalacja się skończy (najwyżej
   15 min), i mówi „Trwa aktualizacja Codexa, czekam”. Codex uruchomiony ręcznie
   poza Hubi widać tylko w sprawdzeniu procesów kilka sekund przed instalacją.
@@ -546,7 +556,7 @@ hubi codex-update timer off
   tydzień od instalacji, z poleceniem powrotu; z dopiskiem, gdy klucza nie dało
   się sprawdzić), oczekiwanie, przerwaną instalację, błąd, pominiętą wersję albo
   „może nie działać” z poleceniem naprawy, gdy nie udał się nawet powrót.
-  Noc, w której aktualizacja czeka na zamknięcie Codexa, nie jest błędem
+  Czekanie na wolnego Codexa nie jest błędem
   usługi (kod 3, `SuccessExitStatus=3`).
 - Timer zapisuje PATH z chwili `timer on`, więc włączaj go z normalnej sesji
   SSH (tam są `npm`, `node` i `codex`).
