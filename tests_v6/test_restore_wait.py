@@ -2,9 +2,9 @@
 import contextlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
+import json
 import os
 from pathlib import Path
-import signal
 import socket
 import subprocess
 import sys
@@ -207,7 +207,7 @@ class Command(Base):
 @unittest.skipUnless(LAB, "sessions in tmux only under the disposable UID")
 class RealCommand(Served):
     """`hubi6 restore now` as the unit runs it: real processes, tmux and scopes, a local server in place of Home Assistant."""
-    def test_a_killed_claude_comes_back_after_the_service_codex_before(self):
+    def test_after_a_host_restart_codex_comes_back_at_once_and_claude_after_the_service(self):
         from tests_v6.test_runtime import wait_for
         app = bootstrap()
         path = repo("restore-wait")
@@ -220,11 +220,36 @@ class RealCommand(Served):
                     if w.record.repo.path == str(path) and w.state == State.RUNNING}
         def hubi(*words):
             return subprocess.run([sys.executable, "-m", "hubi6", *words], cwd=ROOT, capture_output=True, text=True, timeout=120)
+        def report_status(stop):                                             # like Claude Code; without it Hubi looks for 30 s
+            sessions = Path.home()/".claude/sessions"
+            sessions.mkdir(parents=True, exist_ok=True)
+            while not stop.wait(.5):
+                try:
+                    workloads = app.runtime_snapshot().workloads
+                except HubiError:                                           # the server is being replaced
+                    continue
+                for w in workloads:
+                    if w.record.kind == "claude" and w.record.repo.path == str(path) and w.session:
+                        file = sessions/f"{w.session.pid}.json"
+                        if not file.exists():
+                            file.write_text(json.dumps({"pid": w.session.pid, "cwd": str(path), "status": "idle"}))
+                            self.addCleanup(file.unlink, missing_ok=True)
+        stop = threading.Event()
+        reporter = threading.Thread(target=report_status, args=(stop,))
+        reporter.start()
+        self.addCleanup(reporter.join)
+        self.addCleanup(stop.set)
+
+        def host_restart():                                                  # every scope and the tmux server are gone
+            old = app.snapshot().server_pid
+            for w in app.runtime_snapshot().workloads:
+                subprocess.run(["systemctl", "--user", "stop", w.record.scope], check=False)
+            app.tmux.command("kill-server")
+            wait_for(lambda: app.snapshot().runtime_health == "OK" and app.snapshot().server_pid != old)
+            self.assertEqual(running(), {})
+        autostart.path(app.c).unlink(missing_ok=True)
         first = {kind: app.start(kind, str(path), "czeka").id for kind in ("claude", "codex")}
-        for w in app.runtime_snapshot().workloads:                          # like a host that went down: nobody stopped them
-            if w.record.id in first.values():
-                os.kill(w.session.pid, signal.SIGKILL)
-        wait_for(lambda: not running())
+        host_restart()
         url, asked = self.serve(404, 404, 405, on_request=lambda: self.order.append(set(running())))
         config.write_text(f'wait_for = ["{url}"]\nlimit = 60\nsettle = 3\n')
         self.assertIn("Sesje Claude poczekają na 127.0.0.1", hubi("restore", "status").stdout)
@@ -242,14 +267,11 @@ class RealCommand(Served):
 
         config.write_text("to nie jest toml")
         self.assertEqual(hubi("restore", "status").returncode, 1)
-        claude = running()["claude"]
-        pid, = [w.session.pid for w in app.runtime_snapshot().workloads if w.record.id == claude]
-        os.kill(pid, signal.SIGKILL)
-        wait_for(lambda: "claude" not in running())
+        host_restart()
         done = hubi("restore", "now")
         self.assertEqual(done.returncode, 0, done.stdout+done.stderr)
         self.assertIn("nie czekam na żadną usługę", done.stdout)
-        self.assertIn("claude", running())
+        self.assertEqual(set(running()), {"claude", "codex"})
 
 
 if __name__ == "__main__":
