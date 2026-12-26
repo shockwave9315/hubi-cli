@@ -131,9 +131,10 @@ def copy_text(me):
             f"inne sesje nie znają Cię pod nazwą „{me}”. Rolę dostaniesz od właściciela.")
 
 
-def build(event, env, roles, original=None):
+def build(event, env, roles, original=None, extra=""):
     """The text for one SessionStart event, or "" when this is not a Hubi session.
 
+    extra: a last paragraph; long decisions are cut to make room for it.
     original: whether this is the Claude process Hubi started (default: asks /proc)."""
     name, repo = env.get("HUBI6_NAME"), env.get("HUBI6_REPO")
     if not name or not repo or env.get("CLAUDE_CODE_ENTRYPOINT", "cli") != "cli":
@@ -157,13 +158,15 @@ def build(event, env, roles, original=None):
         parts.append(f"Brak karty roli: {problem}." if problem else
                      f"Brak karty roli. Właściciel albo master może ją zapisać w {card_path}.")
     decisions_path = folder/DECISIONS
-    room = LIMIT-len("\n\n".join(parts))-200
+    room = LIMIT-len("\n\n".join(parts))-len(extra)-200
     if room > 0:
         decisions, problem = read(decisions_path, room)
         if decisions:
             parts.append(f"Decyzje właściciela (najnowsze na górze, {decisions_path}):\n{decisions}")
         elif problem:
             parts.append(f"Decyzje właściciela: {problem}.")
+    if extra:
+        parts.append(extra)
     return "\n\n".join(parts)[:LIMIT]
 
 
@@ -183,6 +186,29 @@ def owned_elsewhere(conversation, path):
     return False
 
 
+def answered(transcript):
+    """Whether Claude has said anything in this conversation. After /clear the file may hold only the /clear itself."""
+    try:
+        with open(transcript, "rb") as f:
+            return any(b'"type":"assistant"' in line.replace(b'": "', b'":"') for line in f)
+    except OSError:
+        return False
+
+
+def last_answered(data, now, transcript):
+    """The newest conversation before `now` that is worth going back to, or None.
+
+    data: Hubi's binding. transcript: gives the file of a conversation. A
+    conversation cleared before anything was said keeps the older one
+    ("previous"), and so does a binding that already names `now`: an open Hubi
+    menu may write it before the hook reads it."""
+    current, older = data.get("conversation"), data.get("previous")
+    valid = lambda c: isinstance(c, str) and UUID.fullmatch(c) and c != now
+    if valid(current) and answered(transcript(current)):
+        return current
+    return older if valid(older) else None
+
+
 def rebind(event, env, path, original):
     """Write the conversation this session now shows into Hubi's binding. Never raises."""
     try:
@@ -198,7 +224,11 @@ def rebind(event, env, path, original):
             return False
         if owned_elsewhere(conversation, path):
             return False                               # two names on one conversation = two agents on it after a restart
+        older = last_answered(data, conversation, lambda c: Path(event.get("transcript_path") or os.devnull).with_name(c+".jsonl"))
         data.update(conversation=conversation, bound=time.time())
+        data.pop("previous", None)
+        if older:
+            data["previous"] = older
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -230,7 +260,7 @@ def write_private(path, text):
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:     # a summary may end in half an emoji
             f.write(text)
         os.replace(tmp, path)
     except BaseException:
@@ -238,14 +268,17 @@ def write_private(path, text):
         raise
 
 
-def remember(event, env, path, original):
+def remember(event, env, path, original, bind=None):
     """Keep the summary Claude Code has just made. Never raises.
 
-    A /fork copy has the same environment and must not replace the session's own."""
+    A /fork copy has the same environment and must not replace the session's
+    own, nor may a conversation of another session opened here with /resume."""
     try:
         conversation, summary = event.get("session_id"), event.get("compact_summary")
         if (not path or not original or not main_session(event, env) or not isinstance(summary, str) or not summary.strip()
                 or not isinstance(conversation, str) or not UUID.fullmatch(conversation)):
+            return False
+        if bind and owned_elsewhere(conversation, Path(bind)):
             return False
         write_private(Path(path), f"Streszczenie rozmowy {conversation}\nZapisane: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}\n"
                                   f"Pełny zapis: {event.get('transcript_path') or 'nieznany'}\n\n{summary.strip()}\n")
@@ -257,17 +290,17 @@ def remember(event, env, path, original):
 def earlier(event, opts):
     """Where the conversation before this one is, or "". Only after /clear and in a new conversation."""
     try:
-        now = event.get("session_id")
+        now, transcripts = event.get("session_id"), Path(event["transcript_path"])
         if event.get("source") == "clear":
-            # Hubi's binding still names the conversation before /clear; rebind() comes after this.
-            before = json.loads(Path(opts["--bind"]).read_text()).get("conversation")
+            # rebind() comes after this, but an open Hubi menu may have written the new conversation already.
+            before = last_answered(json.loads(Path(opts["--bind"]).read_text()), now, lambda c: transcripts.with_name(c+".jsonl"))
         elif event.get("source") == "startup":
             before = opts.get("--previous")
         else:
             return ""
         if not isinstance(before, str) or not UUID.fullmatch(before) or before == now:
             return ""
-        transcript = Path(event["transcript_path"]).with_name(before+".jsonl")
+        transcript = transcripts.with_name(before+".jsonl")
         places = [f"pełny zapis {transcript}"] if transcript.is_file() else []
         if opts.get("--summary"):
             summary = Path(opts["--summary"])
@@ -309,16 +342,14 @@ def main(argv=None, stdin=sys.stdin, stdout=sys.stdout, env=None, original=None)
             stdout.write(SUMMARY_RULES+"\n")
         return 0
     if event.get("hook_event_name") == "PostCompact":
-        remember(event, env, opts.get("--summary"), started_by_hubi(env) if original is None else original)
+        remember(event, env, opts.get("--summary"), started_by_hubi(env) if original is None else original,
+                 opts.get("--bind"))
         return 0                                       # nothing on stdout, and never a rebind
     try:
         if not roles:
             raise ValueError("no roles folder")
         original = started_by_hubi(env) if original is None else original
-        text = build(event, env, roles, original)
-        before = earlier(event, opts) if text and original else ""
-        if before and len(text)+len(before)+2 <= LIMIT:
-            text += "\n\n"+before
+        text = build(event, env, roles, original, earlier(event, opts) if original else "")
     except Exception:  # noqa: BLE001 - a broken role file must never stop a session from starting
         try:
             me = f"{role_key(env['HUBI6_REPO'], env.get('HOME'))}-{env['HUBI6_NAME']}"

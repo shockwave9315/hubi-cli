@@ -112,6 +112,22 @@ class BindingStoreTests(unittest.TestCase):
         self.assertEqual([b["instance"] for b in self.store.bindings()], ["primary", "rev"])
         self.assertEqual(self.store.conversation(main.key), U2)
 
+    def test_the_previous_conversation_is_kept_until_something_is_said_in_the_new_one(self):
+        # An open menu binds the conversation after /clear, sometimes before the hook does.
+        projects = Path(self.store.c.state_base).parent/"claude/projects/x"
+        projects.mkdir(parents=True)
+        main = self.record()
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(projects.parent.parent)):
+            self.store.bind_conversation(main, U1)
+            (projects/(U1+".jsonl")).write_text('{"type": "assistant"}\n')
+            for _ in range(2):                         # binding the same one again keeps it
+                self.store.bind_conversation(main, U2)
+                self.assertEqual(self.store.binding(main.key)["previous"], U1)
+            self.store.bind_conversation(main, U3)     # nothing was said in U2
+            self.assertEqual(self.store.previous_conversation(main.key), U1)
+            (projects/(U3+".jsonl")).write_text('{"type":"assistant"}\n')
+            self.assertEqual(self.store.previous_conversation(main.key), U3)
+
     def test_damaged_binding_is_an_actionable_error_and_skipped_in_lists(self):
         main = self.record()
         self.store.bind_conversation(main, U1)
@@ -451,8 +467,8 @@ class ConversationRuntimeTests(unittest.TestCase):
         key = key_id("claude", str(self.path), "master")
         self.assertTrue(command.endswith(f"role_hook.py --roles {roles.parent} --bind {self.app.c.conversations/(key+'.json')}"
                                          f" --summary {self.app.c.state_base/'summaries'/(key+'.md')}"), command)
-        for event in ("PreCompact", "PostCompact"):
-            self.assertEqual(settings["hooks"][event], settings["hooks"]["SessionStart"], event)
+        self.assertEqual(settings["hooks"]["PostCompact"], settings["hooks"]["SessionStart"])
+        self.assertEqual(settings["hooks"]["PreCompact"][0]["hooks"][0]["command"], command+" || :")
         # Light settings travel with the hooks; this repository has no Flutter.
         self.assertEqual((settings["autoCompactWindow"], settings["precomputeCompactionEnabled"]), (280000, False))
         self.assertEqual(settings["enabledPlugins"], {"dart-flutter@dart-flutter": False})
@@ -473,11 +489,14 @@ class ConversationRuntimeTests(unittest.TestCase):
 
     def test_a_new_conversation_is_told_which_one_was_before_it(self):
         first, _ = self.run_agent()
+        (self.projects/(first[-1]+".jsonl")).write_text('{"type":"assistant"}\n')
         second, _ = self.run_agent()
+        third, _ = self.run_agent()                    # nothing was said in the second
         command = lambda args: json.loads(args[args.index("--settings")+1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         self.assertNotIn("--previous", command(first))
         self.assertTrue(command(second).endswith("--previous "+first[-1]), command(second))
-        (self.projects/(second[-1]+".jsonl")).write_text("{}\n")
+        self.assertTrue(command(third).endswith("--previous "+first[-1]), command(third))
+        (self.projects/(third[-1]+".jsonl")).write_text("{}\n")
         back, _ = self.run_agent(resume=True)
         self.assertNotIn("--previous", command(back))      # the same conversation goes on
 

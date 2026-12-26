@@ -332,10 +332,7 @@ class App:
                 elif resume and bound is None:
                     argv += ["--resume"]               # nothing saved for this name yet: Claude's own list
                 else:                                  # new, or saved but never written to
-                    try:
-                        previous = self.store.conversation(key)     # the role hook says where it is
-                    except HubiError:
-                        pass                           # a damaged binding: a new conversation replaces it
+                    previous = self.store.previous_conversation(key)      # the role hook says where it is
                     conversation = str(uuid.uuid4())
                     argv += ["--session-id", conversation]
             elif kind == "codex" and resume:
@@ -430,7 +427,9 @@ class App:
                                   "--summary", str(self.c.state_base/"summaries"/(key+".md")),
                                   *(["--previous", previous] if previous else [])])
             hooks = {event: [{"hooks": [{"type": "command", "command": command}]}]
-                     for event in ("SessionStart", "PreCompact", "PostCompact")}
+                     for event in ("SessionStart", "PostCompact")}
+            # Exit 2 there means "do not compact": a missing script must not make a conversation grow to the end.
+            hooks["PreCompact"] = [{"hooks": [{"type": "command", "command": command+" || :"}]}]
             if (self.c.config_base/"ntfy.toml").exists():
                 # async: the phone is told while the dialog is already on the screen.
                 # It may wait until the owner stops typing (notify.unanswered).

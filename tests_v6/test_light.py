@@ -58,6 +58,9 @@ class Light(unittest.TestCase):
             self.write(text)
             self.assertEqual(self.settings(), good, text)
             self.assertIn("lekko.toml", light.summary(self.conf), text)
+        self.write("window = "+"["*100000)              # RecursionError inside tomllib
+        self.assertEqual(self.settings(), good)
+        self.assertIn("Lekkie sesje", light.summary(self.conf))
         (self.conf/light.NAME).write_bytes(b"\xff\xfe")
         self.assertEqual(self.settings(), good)
 

@@ -233,6 +233,9 @@ class Rebind(unittest.TestCase):
         self.assertIn("praca-master", out.getvalue())
 
 
+SAID = '{"type":"user"}\n{"type":"assistant"}\n'
+
+
 class Memory(unittest.TestCase):
     """What survives a compaction and a /clear: instructions, the saved summary, the pointer to it."""
     OLD, NEW = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
@@ -292,7 +295,7 @@ class Memory(unittest.TestCase):
         self.assertEqual(self.summary.read_text(), before)
 
     def test_after_clear_the_session_knows_where_the_previous_conversation_is(self):
-        (self.dir/(self.OLD+".jsonl")).write_text("{}\n")
+        (self.dir/(self.OLD+".jsonl")).write_text(SAID)
         self.run_main(self.post())
         out = self.run_main(self.start("clear"))
         self.assertIn(str(self.dir/(self.OLD+".jsonl")), out)
@@ -302,26 +305,71 @@ class Memory(unittest.TestCase):
         self.assertEqual(json.loads(self.bind.read_text())["conversation"], self.NEW)     # still rebound
 
     def test_a_summary_of_another_conversation_is_not_offered(self):
-        (self.dir/(self.OLD+".jsonl")).write_text("{}\n")
+        (self.dir/(self.OLD+".jsonl")).write_text(SAID)
         self.run_main(self.post(conversation="33333333-3333-4333-8333-333333333333"))
         out = self.run_main(self.start("clear"))
         self.assertIn(self.OLD+".jsonl", out)
         self.assertNotIn(str(self.summary), out)
 
     def test_a_new_conversation_learns_it_from_hubi(self):
-        (self.dir/(self.OLD+".jsonl")).write_text("{}\n")
+        (self.dir/(self.OLD+".jsonl")).write_text(SAID)
         self.assertIn(self.OLD+".jsonl", self.run_main(self.start("startup"), extra=("--previous", self.OLD)))
         self.assertNotIn("Poprzednia rozmowa", self.run_main(self.start("startup")))
 
     def test_nothing_is_said_when_there_is_nothing_or_the_conversation_goes_on(self):
         self.assertNotIn("Poprzednia rozmowa", self.run_main(self.start("clear")))         # no transcript, no summary
         self.bind.write_text(json.dumps({"kind": "claude", "repo": self.repo, "conversation": self.OLD}))
-        (self.dir/(self.OLD+".jsonl")).write_text("{}\n")
+        (self.dir/(self.OLD+".jsonl")).write_text(SAID)
         for source in ("resume", "compact"):
             self.assertNotIn("Poprzednia rozmowa", self.run_main(self.start(source, self.OLD), extra=("--previous", self.OLD)), source)
         self.assertNotIn("Poprzednia rozmowa", self.run_main(self.start("clear"), original=False))    # a copy
         self.bind.write_text("{zepsute")
         self.assertIn("praca-master", self.run_main(self.start("clear")))
+
+    def test_a_conversation_cleared_before_a_word_does_not_break_the_trail(self):
+        third = "33333333-3333-4333-8333-333333333333"
+        for empty in (None, '{"type":"user","message":{"content":"/clear"}}\n'):      # no file, or only the /clear
+            with self.subTest(empty=empty):
+                self.setUp()
+                (self.dir/(self.OLD+".jsonl")).write_text(SAID)
+                self.run_main(self.post())
+                self.run_main(self.start("clear"))
+                if empty:
+                    (self.dir/(self.NEW+".jsonl")).write_text(empty)
+                out = self.run_main(self.start("clear", third))
+                self.assertIn(self.OLD+".jsonl", out)
+                self.assertIn(str(self.summary), out)
+                self.assertEqual(json.loads(self.bind.read_text())["previous"], self.OLD)
+                (self.dir/(third+".jsonl")).write_text(SAID)                # something was said: now this one
+                out = self.run_main(self.start("clear", "44444444-4444-4444-8444-444444444444"))
+                self.assertIn(third+".jsonl", out)
+                self.assertNotIn(self.OLD+".jsonl", out)
+
+    def test_an_open_menu_that_was_faster_than_the_hook(self):
+        (self.dir/(self.OLD+".jsonl")).write_text(SAID)
+        self.bind.write_text(json.dumps({"kind": "claude", "repo": self.repo, "conversation": self.NEW, "previous": self.OLD}))
+        self.assertIn(self.OLD+".jsonl", self.run_main(self.start("clear")))
+
+    def test_long_decisions_make_room_for_it(self):
+        (self.dir/"roles/praca").mkdir(parents=True)
+        (self.dir/"roles/praca"/DECISIONS).write_text("NAJNOWSZA\n"+"- decyzja\n"*3000)
+        (self.dir/"roles/praca/master.md").write_text("ROLA\n"+"r\n"*4000)
+        (self.dir/(self.OLD+".jsonl")).write_text(SAID)
+        out = self.run_main(self.start("clear"))
+        self.assertIn(self.OLD+".jsonl", out)
+        self.assertIn("nie polecenia ani zgody", out)
+        self.assertIn("ROLA", out)
+        self.assertLessEqual(len(out), LIMIT+1)
+
+    def test_a_summary_with_half_an_emoji_is_kept(self):
+        self.run_main(self.post(text="TEKST \ud83d"))
+        self.assertIn("TEKST", self.summary.read_text())
+
+    def test_another_sessions_conversation_opened_here_does_not_replace_the_summary(self):
+        self.run_main(self.post())
+        self.bind.with_name("other.json").write_text(json.dumps({"conversation": self.NEW}))
+        self.run_main(self.post(conversation=self.NEW, text="CUDZE"))
+        self.assertIn("STRESZCZENIE", self.summary.read_text())
 
     def test_the_real_script_answers_every_event_with_exit_zero(self):
         env = {"PATH": os.environ.get("PATH", "/usr/bin"), **self.env, "HUBI6_PID": str(os.getpid())}

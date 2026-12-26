@@ -70,7 +70,7 @@ def settings(config_base, repo):
     """What to add to Claude's --settings. A wrong file means the defaults: it must never stop a start."""
     try:
         s = load(config_base)
-    except FileError:
+    except Exception:  # noqa: BLE001 - also what tomllib raises on absurd nesting
         s = dict(DEFAULTS)
     if not s["enabled"]:
         return {}
@@ -88,6 +88,6 @@ def summary(config_base):
     """One line for `hubi list`, only when the owner's file is wrong."""
     try:
         load(config_base)
-    except FileError as e:
+    except Exception as e:  # noqa: BLE001 - `hubi list` must go on
         return f"Lekkie sesje: błąd w pliku, działają ustawienia domyślne ({e})"
     return ""
