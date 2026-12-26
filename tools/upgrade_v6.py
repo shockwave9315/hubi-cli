@@ -188,7 +188,7 @@ def pause_timers():
     for t in paused:
         run("systemctl", "--user", "stop", t+".timer")
     end = time.monotonic()+1100
-    while any(run("systemctl", "--user", "is-active", t+".service").stdout.strip() in ("active", "activating") for t in paused):
+    while any(run("systemctl", "--user", "is-active", t+".service").stdout.strip() in ("active", "activating") for t in TIMERS):      # also one started by hand
         if time.monotonic() >= end:
             resume_timers(paused)
             raise RuntimeError("Codex wciąż się aktualizuje; spróbuj później")
