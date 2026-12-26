@@ -9,6 +9,7 @@ import time
 
 from .config import private_dir
 from .core.model import HubiError, Record, HEX20, KINDS, UUID, key_id
+from .role_hook import last_answered
 
 
 def atomic_json(path: Path, data):
@@ -99,9 +100,23 @@ class Store:
         if not UUID.fullmatch(conversation):
             raise HubiError("Saved conversation of this session is unreadable; start a new conversation")
         self.c.prepare()
-        atomic_json(self.c.conversations/(record.key+".json"),
-                    {"kind": record.kind, "repo": record.repo.path, "instance": record.instance,
-                     "conversation": conversation, "bound": time.time()})
+        data = {"kind": record.kind, "repo": record.repo.path, "instance": record.instance,
+                "conversation": conversation, "bound": time.time()}
+        previous = self.previous_conversation(record.key, conversation) if record.kind == "claude" else None
+        if previous:
+            data["previous"] = previous                # an older Hubi ignores this key
+        atomic_json(self.c.conversations/(record.key+".json"), data)
+
+    def previous_conversation(self, key, now=None):
+        """The last conversation of this Claude session name in which Claude said something, other than `now`."""
+        try:
+            data = self.binding(key)
+        except HubiError:
+            return None                                # a damaged binding: a new conversation replaces it
+        if not data:
+            return None
+        base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or self.c.home/".claude")/"projects"
+        return last_answered(data, now, lambda c: next(base.glob("*/"+c+".jsonl"), Path(os.devnull)))
 
     def unbind_conversation(self, key):
         """Forget the conversation of one session name: a new conversation replaces it."""

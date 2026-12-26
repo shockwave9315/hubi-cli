@@ -323,7 +323,7 @@ class App:
             # Each session name owns one conversation, and resume returns to
             # exactly that one, never a list choice that could land in another
             # name's session.
-            conversation = None
+            conversation, previous = None, None
             if kind == "claude":
                 # A new Claude conversation gets a fixed ID up front.
                 bound = self.store.conversation(key) if resume else None
@@ -332,6 +332,7 @@ class App:
                 elif resume and bound is None:
                     argv += ["--resume"]               # nothing saved for this name yet: Claude's own list
                 else:                                  # new, or saved but never written to
+                    previous = self.store.previous_conversation(key)      # the role hook says where it is
                     conversation = str(uuid.uuid4())
                     argv += ["--session-id", conversation]
             elif kind == "codex" and resume:
@@ -348,7 +349,7 @@ class App:
             if kind == "claude":
                 # Before the conversation flags, which stay last.
                 base = len(self.c.agents[kind])
-                argv[base:base] = self.claude_identity(ref.path, instance, key, s.workloads)
+                argv[base:base] = self.claude_identity(ref.path, instance, key, s.workloads, previous)
             self.git.validate(ref)  # immediately before creation, under the identity lock
             # Garbage-collect only journals with proven absence of both objects,
             # under this exact lifecycle lock. Reads merely hide such journals.
@@ -396,16 +397,18 @@ class App:
                 time.sleep(0.025)
             raise HubiError(f"Start acknowledgement timed out; workload remains inspectable: {r.id}")
 
-    def claude_identity(self, repo, instance, key, workloads):
-        """Claude Code flags that give a Hubi session its name, role hook and Remote Control.
+    def claude_identity(self, repo, instance, key, workloads, previous=None):
+        """Claude Code flags that give a Hubi session its name, role hook, light settings and Remote Control.
 
         The name is the address other sessions use with SendMessage, so two live
         sessions may never share it: repo "a" with name "b-c" and repo "a-b" with
         name "c" both make "a-b-c". The flags survive Claude's own in-place
         restart (tested on 2.1.357 -> 2.1.358): --settings stays in its argv and
         the name stays in the transcript."""
+        from . import light
         from .role_hook import session_name
         name = session_name(repo, display_name(instance), self.c.home)
+        settings = light.settings(self.c.config_base, repo)
         flags = []
         if self.c.claude_names or self.c.claude_remote_control:
             for w in workloads:
@@ -420,8 +423,13 @@ class App:
             # -I: nothing from the session's directory or PYTHONPATH; the roles
             # folder as an argument, since XDG_CONFIG_HOME does not reach the session.
             command = shlex.join([sys.executable, "-I", str(hook), "--roles", str(self.c.config_base/"roles"),
-                                  "--bind", str(self.c.conversations/(key+".json"))])
-            hooks = {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}
+                                  "--bind", str(self.c.conversations/(key+".json")),
+                                  "--summary", str(self.c.state_base/"summaries"/(key+".md")),
+                                  *(["--previous", previous] if previous else [])])
+            hooks = {event: [{"hooks": [{"type": "command", "command": command}]}]
+                     for event in ("SessionStart", "PostCompact")}
+            # Exit 2 there means "do not compact": a missing script must not make a conversation grow to the end.
+            hooks["PreCompact"] = [{"hooks": [{"type": "command", "command": command+" || :"}]}]
             if (self.c.config_base/"ntfy.toml").exists():
                 # async: the phone is told while the dialog is already on the screen.
                 # It may wait until the owner stops typing (notify.unanswered).
@@ -430,7 +438,9 @@ class App:
                      "--config", str(self.c.config_base), "--state", str(self.c.state_base)])}
                 hooks["PreToolUse"] = [{"matcher": "AskUserQuestion", "hooks": [push]}]
                 hooks["Notification"] = [{"matcher": "permission_prompt|elicitation_dialog", "hooks": [push]}]
-            flags += ["--settings", json.dumps({"hooks": hooks}, separators=(",", ":"))]
+            settings["hooks"] = hooks
+        if settings:
+            flags += ["--settings", json.dumps(settings, separators=(",", ":"))]
         if self.c.claude_remote_control:
             flags += ["--remote-control", name]
         return flags

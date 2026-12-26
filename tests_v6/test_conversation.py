@@ -112,6 +112,22 @@ class BindingStoreTests(unittest.TestCase):
         self.assertEqual([b["instance"] for b in self.store.bindings()], ["primary", "rev"])
         self.assertEqual(self.store.conversation(main.key), U2)
 
+    def test_the_previous_conversation_is_kept_until_something_is_said_in_the_new_one(self):
+        # An open menu binds the conversation after /clear, sometimes before the hook does.
+        projects = Path(self.store.c.state_base).parent/"claude/projects/x"
+        projects.mkdir(parents=True)
+        main = self.record()
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(projects.parent.parent)):
+            self.store.bind_conversation(main, U1)
+            (projects/(U1+".jsonl")).write_text('{"type": "assistant"}\n')
+            for _ in range(2):                         # binding the same one again keeps it
+                self.store.bind_conversation(main, U2)
+                self.assertEqual(self.store.binding(main.key)["previous"], U1)
+            self.store.bind_conversation(main, U3)     # nothing was said in U2
+            self.assertEqual(self.store.previous_conversation(main.key), U1)
+            (projects/(U3+".jsonl")).write_text('{"type":"assistant"}\n')
+            self.assertEqual(self.store.previous_conversation(main.key), U3)
+
     def test_damaged_binding_is_an_actionable_error_and_skipped_in_lists(self):
         main = self.record()
         self.store.bind_conversation(main, U1)
@@ -449,7 +465,13 @@ class ConversationRuntimeTests(unittest.TestCase):
         command = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         self.assertIn(" -I ", command)
         key = key_id("claude", str(self.path), "master")
-        self.assertTrue(command.endswith(f"role_hook.py --roles {roles.parent} --bind {self.app.c.conversations/(key+'.json')}"), command)
+        self.assertTrue(command.endswith(f"role_hook.py --roles {roles.parent} --bind {self.app.c.conversations/(key+'.json')}"
+                                         f" --summary {self.app.c.state_base/'summaries'/(key+'.md')}"), command)
+        self.assertEqual(settings["hooks"]["PostCompact"], settings["hooks"]["SessionStart"])
+        self.assertEqual(settings["hooks"]["PreCompact"][0]["hooks"][0]["command"], command+" || :")
+        # Light settings travel with the hooks; this repository has no Flutter.
+        self.assertEqual((settings["autoCompactWindow"], settings["precomputeCompactionEnabled"]), (280000, False))
+        self.assertEqual(settings["enabledPlugins"], {"dart-flutter@dart-flutter": False})
         self.assertNotIn("--remote-control", args)
         self.assertLess(args.index("--settings"), args.index("--session-id"))
         self.assertEqual(args[-2], "--session-id")
@@ -464,6 +486,19 @@ class ConversationRuntimeTests(unittest.TestCase):
                              env={**env, "CLAUDE_CODE_ENTRYPOINT": "cli"}, check=True).stdout
         self.assertIn("kopią", out)
         self.assertNotIn("KARTA MASTERA", out)
+
+    def test_a_new_conversation_is_told_which_one_was_before_it(self):
+        first, _ = self.run_agent()
+        (self.projects/(first[-1]+".jsonl")).write_text('{"type":"assistant"}\n')
+        second, _ = self.run_agent()
+        third, _ = self.run_agent()                    # nothing was said in the second
+        command = lambda args: json.loads(args[args.index("--settings")+1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        self.assertNotIn("--previous", command(first))
+        self.assertTrue(command(second).endswith("--previous "+first[-1]), command(second))
+        self.assertTrue(command(third).endswith("--previous "+first[-1]), command(third))
+        (self.projects/(third[-1]+".jsonl")).write_text("{}\n")
+        back, _ = self.run_agent(resume=True)
+        self.assertNotIn("--previous", command(back))      # the same conversation goes on
 
     def test_resume_renames_to_the_hubi_name(self):
         first, _ = self.run_agent()
@@ -512,10 +547,14 @@ class ConversationRuntimeTests(unittest.TestCase):
             self.app = App(Config.load())
             args, _ = self.run_agent(instance="rc")
             self.assertNotIn("--name", args)
+            self.assertNotIn("hooks", json.loads(args[args.index("--settings")+1]))
+            (conf.parent/"lekko.toml").write_text("enabled = false\n")
+            args, _ = self.run_agent(instance="rc")
             self.assertNotIn("--settings", args)
             self.assertEqual(args[args.index("--remote-control")+1], self.path.name+"-rc")
         finally:
             conf.write_text(saved)
+            (conf.parent/"lekko.toml").unlink(missing_ok=True)
             self.app = App(Config.load())
 
     def test_sessions_come_back_after_a_host_restart_each_in_its_conversation(self):
