@@ -203,14 +203,18 @@ DONE = "Gotowe."
 def pause_timers():
     """Stop the Codex timers that run; a pass under way ends by itself (npm may take 15 min)."""
     paused = [t for t in TIMERS if run("systemctl", "--user", "is-active", t+".timer").stdout.strip() == "active"]
-    for t in paused:
-        run("systemctl", "--user", "stop", t+".timer")
-    end = time.monotonic()+1100
-    while any(run("systemctl", "--user", "is-active", t+".service").stdout.strip() in ("active", "activating") for t in TIMERS):      # also one started by hand
-        if time.monotonic() >= end:
-            resume_timers(paused)
-            raise RuntimeError("Codex wciąż się aktualizuje; spróbuj później")
-        time.sleep(1)
+    try:
+        for t in paused:
+            run("systemctl", "--user", "stop", t+".timer")
+        end = time.monotonic()+1100
+        while any(run("systemctl", "--user", "is-active", t+".service").stdout.strip() in ("active", "activating")
+                  for t in TIMERS):                   # also one started by hand
+            if time.monotonic() >= end:
+                raise RuntimeError("Codex wciąż się aktualizuje; spróbuj później")
+            time.sleep(1)
+    except Exception:
+        resume_timers(paused)
+        raise
     return paused
 
 
@@ -238,18 +242,20 @@ def healthy(hubi):
 
 
 def start(hubi, sessions):
-    """Start each one that does not run; returns those that do not run a moment later. Never raises."""
+    """Start each one that does not run; returns those that do not run a moment later,
+    or None when that cannot be told. Never raises."""
     def running():
         try:
             listed = json.loads(run(hubi, "list", "--json").stdout)["workloads"]
             return {(w["type"], w["repo"], w["instance"]) for w in listed if w["state"] in ("RUNNING", "ATTACHED")}
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
             say(f"BŁĄD: nie da się odczytać listy sesji: {type(e).__name__}")
-            return set()
+            return None
     def missing():
         up = running()
-        return [s for s in sessions if (s["kind"], s["repo"], s["instance"]) not in up]
-    for s in missing():
+        return None if up is None else [s for s in sessions if (s["kind"], s["repo"], s["instance"]) not in up]
+    down = missing()
+    for s in sessions if down is None else down:
         try:
             done = run(hubi, "start", s["kind"], s["repo"], "--instance", s["instance"], *([] if s["kind"] == "terminal" else ["--resume"]), timeout=300)
             say(f"uruchomiona: {label(s)}" if done.returncode == 0 else f"BŁĄD: {label(s)}: {done.stderr.strip()}")
@@ -330,9 +336,11 @@ def replace(work, own, now=False, extra=()):
         else:
             shutil.rmtree(work/"previous", ignore_errors=True)
             kept.rename(work/"previous")
-        if down:
+        if down is None:
+            say("BŁĄD: nie da się sprawdzić, które sesje działają; zajrzyj do menu Hubi")
+        elif down:
             say("BŁĄD: nie działają: "+", ".join(label(s) for s in down)+". Uruchom je w menu Hubi (r); powrót do poprzedniej wersji: make upgrade ARGS=--back")
-        if failure or down:
+        if failure or down or down is None:
             return 1
         say(f"Hubi {revision(installed)[:12]}, sesji z powrotem: {len(sessions)}. {DONE}")
         return 0

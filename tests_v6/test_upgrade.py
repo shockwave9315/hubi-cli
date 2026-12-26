@@ -70,6 +70,8 @@ class ComeBack(unittest.TestCase):
         words = [str(a) for a in argv]
         self.calls.append(words)
         if words[1:2] == ["list"]:
+            if "list" in self.fail:
+                return N(returncode=1, stdout="śmieci", stderr="")
             return N(returncode=0, stderr="", stdout=json.dumps({"workloads": [
                 {"type": "claude", "repo": "/r/dom", "instance": i, "state": "RUNNING"} for i in self.up]}))
         if words[1:] == ["doctor"]:
@@ -118,6 +120,23 @@ class ComeBack(unittest.TestCase):
         self.assertEqual(self.replace(), 1)
         self.assertEqual(self.up, {"b", "c"})
         self.assertIn("nie działają: claude dom a", self.said[-1])
+
+    def test_an_unreadable_list_starts_everything_and_blames_no_session(self):
+        self.fail = {"list": True}
+        self.assertEqual(self.replace(), 1)
+        self.assertEqual(self.up, {"a", "b", "c"})
+        self.assertIn("nie da się sprawdzić", self.said[-1])
+
+    def test_an_error_while_pausing_brings_the_timers_back(self):
+        calls = []
+        def run(*argv, **_):
+            calls.append(argv[2:])
+            if argv[2] == "stop" and "update" in argv[3]:
+                raise subprocess.TimeoutExpired("systemctl", 1)
+            return N(returncode=0, stdout="active", stderr="")
+        with mock.patch.object(up, "run", run), self.assertRaises(subprocess.TimeoutExpired):
+            up.pause_timers()
+        self.assertEqual([c for c in calls if c[0] == "start"], [("start", t+".timer") for t in up.TIMERS])
 
     def test_an_interrupted_codex_update_or_an_unclear_session_refuses_before_any_stop(self):
         from hubi6.core.model import State
