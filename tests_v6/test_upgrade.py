@@ -23,8 +23,8 @@ def session(kind, instance="primary", scope="s"):
 
 
 class Working(unittest.TestCase):
-    def why(self, w, *, status="idle", others=(), turn=None, own=""):
-        app = N(c=None, claude_statuses=lambda ws: {x.record.id: status for x in ws if status}, codex_file=lambda _: "file")
+    def why(self, w, *, status="idle", others=(), turn=None, own="", file="file"):
+        app = N(c=N(home=Path("/nowhere")), store=N(conversation=lambda _: "rozmowa"), claude_statuses=lambda ws: {x.record.id: status for x in ws if status}, codex_file=lambda _: file)
         processes = {10: (1, ["agent"]), **{20+i: (10, argv) for i, argv in enumerate(others)}}
         with mock.patch("hubi6.codex_reply.requests", return_value=[]), \
                 mock.patch("hubi6.codex_resume.last_turn_event", return_value=turn):
@@ -43,12 +43,90 @@ class Working(unittest.TestCase):
     def test_codex_is_busy_during_a_turn_and_a_terminal_while_a_program_runs(self):
         self.assertEqual(self.why(session("codex"), turn={"type": "task_started"}), ["pracuje"])
         self.assertEqual(self.why(session("codex"), turn={"type": "task_complete"}), [])
+        self.assertEqual(self.why(session("codex"), file=None), ["nie wiadomo, co robi"])
+        self.assertEqual(self.why(session("codex"), file=None, others=[["npm", "test"]]), ["ma coś uruchomionego w tle"])
         self.assertEqual(self.why(session("terminal")), [])
         self.assertEqual(self.why(session("terminal"), others=[["/usr/bin/vim", "x"]]), ["ma uruchomiony program (vim)"])
 
     def test_the_session_the_command_was_typed_in_does_not_block_itself(self):
         self.assertEqual(self.why(session("claude", scope="mine"), status="busy", own="mine"), [])
         self.assertEqual(self.why(session("claude", scope="other"), status="busy", own="mine"), ["pracuje"])
+
+
+class ComeBack(unittest.TestCase):
+    """From the first stop on every session is started again, whatever fails."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.c = N(home=self.home)
+        for place, name in ((self.home/".local/lib/hubi6", "old"), (self.home/"work/next", "new")):
+            place.mkdir(parents=True)
+            (place/"REVISION").write_text(name)
+        self.up, self.calls, self.said = {"a", "b", "c"}, [], []
+        self.fail = {}
+
+    def fake_run(self, *argv, **_):
+        words = [str(a) for a in argv]
+        self.calls.append(words)
+        if words[1:2] == ["list"]:
+            return N(returncode=0, stderr="", stdout=json.dumps({"workloads": [
+                {"type": "claude", "repo": "/r/dom", "instance": i, "state": "RUNNING"} for i in self.up]}))
+        if words[1:] == ["doctor"]:
+            return N(returncode=0, stdout='{"runtime_ready": true}', stderr="")
+        what = "install" if "install" in words else words[1]
+        which = words[2].removeprefix("claude") if what == "stop" else words[words.index("--instance")+1] if what == "start" else Path(words[2]).parent.name
+        problem = self.fail.get((what, which))
+        if problem:
+            raise problem
+        if what == "install":
+            (self.home/".local/lib/hubi6/REVISION").write_text((Path(words[2]).parent/"REVISION").read_text())
+        (self.up.discard if what == "stop" else self.up.add if what == "start" else str)(which)
+        return N(returncode=0, stdout="", stderr="")
+
+    def replace(self, want=None):
+        found = [session("claude", i) for i in "abc"]
+        with mock.patch.object(up, "run", self.fake_run), mock.patch.object(up, "present", return_value=(found, [])), \
+                mock.patch.object(up, "pause_timers", return_value=[]), mock.patch.object(up, "refusal", return_value=""), \
+                mock.patch.object(up, "say", self.said.append), mock.patch.object(up.time, "sleep"), \
+                mock.patch("hubi6.config.Config.load", return_value=self.c), mock.patch("hubi6.services.App"), \
+                mock.patch("hubi6.autostart.load", return_value={}), mock.patch("hubi6.autostart.report_asking"), \
+                mock.patch("hubi6.autostart.want", side_effect=want):
+            return up.replace(self.home/"work", "", now=True)
+
+    def test_everything_works(self):
+        self.assertEqual(self.replace(), 0, self.said)
+        self.assertEqual((self.up, up.revision(self.home/".local/lib/hubi6")), ({"a", "b", "c"}, "new"))
+        self.assertEqual(up.revision(self.home/"work/previous"), "old")
+
+    def test_all_come_back_after_each_failure(self):
+        timeout = subprocess.TimeoutExpired("hubi", 1)
+        def busy(app, record):
+            if record.instance == "b":
+                raise RuntimeError("lock")
+        cases = {"list not saved": ({}, busy), "stop hangs": ({("stop", "b"): timeout}, None),
+                 "installer hangs": ({("install", "next"): timeout}, None), "no installer": ({("install", "next"): OSError()}, None)}
+        for name, (fail, want) in cases.items():
+            with self.subTest(name):
+                self.up, self.fail, self.said = {"a", "b", "c"}, fail, []
+                self.assertEqual(self.replace(want), 1)
+                self.assertEqual((self.up, up.revision(self.home/".local/lib/hubi6")), ({"a", "b", "c"}, "old"), self.said)
+                self.assertFalse((self.home/"work/previous").exists())
+
+    def test_one_start_that_hangs_leaves_the_others_running_and_is_named(self):
+        self.fail = {("start", "a"): subprocess.TimeoutExpired("hubi", 1)}
+        self.assertEqual(self.replace(), 1)
+        self.assertEqual(self.up, {"b", "c"})
+        self.assertIn("nie działają: claude dom a", self.said[-1])
+
+    def test_an_interrupted_codex_update_or_an_unclear_session_refuses_before_any_stop(self):
+        from hubi6.core.model import State
+        with mock.patch("hubi6.codex_update.read_state", return_value={"installing": {"to": "1"}}):
+            self.assertIn("aktualizacja Codexa", up.refusal(self.c, []))
+        w = session("claude", "x")
+        with mock.patch("hubi6.codex_update.read_state", return_value={}):
+            self.assertIn("claude dom x", up.refusal(self.c, [N(**vars(w), state=State.UNKNOWN)]))
+            self.assertEqual(up.refusal(self.c, [N(**vars(w), state=State.EXITED)]), "")
 
 
 @unittest.skipUnless(LAB, "the upgrade replaces the installation; it requires the disposable UID")

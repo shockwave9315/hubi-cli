@@ -128,7 +128,8 @@ make upgrade
 Hubi sam zatrzyma sesje, wgra nową wersję i uruchomi każdą z powrotem w jej
 rozmowie; terminale startują od nowa. Gdy któraś sesja pracuje, czeka na Twój wybór
 albo ma coś uruchomionego w tle, nic się nie zatrzyma i zobaczysz jej nazwę.
-Tekst wpisany i niewysłany przepada.
+Tekst wpisany i niewysłany przepada, tak samo budziki i czekania ustawione przez
+sesję (np. „sprawdź za godzinę”): tego Hubi nie widzi, więc przypomnij jej o nich.
 
 - `make upgrade ARGS=--now`: nie czekaj na pracujące sesje, ich bieżąca praca się urwie
 - `make upgrade ARGS=--back`: wróć do wersji sprzed ostatniej aktualizacji

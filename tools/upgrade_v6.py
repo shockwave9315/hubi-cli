@@ -53,6 +53,7 @@ def label(record):
 def working(app, workloads, processes, own=""):
     """[(session, why)] that would lose something when stopped now. own: the scope this command runs in."""
     from hubi6.codex_reply import requests
+    from hubi6.codex_restart import background, mcp_commands
     from hubi6.codex_resume import last_turn_event
     from hubi6.core.model import key_id
     statuses = app.claude_statuses(workloads)
@@ -78,11 +79,25 @@ def working(app, workloads, processes, own=""):
                 why = "ma zlecenie od innej sesji"
             elif last and last.get("type") == "task_started":
                 why = "pracuje"
+            elif background(inside, mcp_commands(app.c.home), w.session.pid):
+                why = "ma coś uruchomionego w tle"
+            elif not file and app.store.conversation(w.record.key):
+                why = "nie wiadomo, co robi"
         elif commands:
             why = "ma uruchomiony program ("+os.path.basename((commands[0] or ["?"])[0])+")"
         if why:
             out.append((label({"kind": w.record.kind, "repo": w.record.repo.path, "instance": w.record.instance}), why))
     return out
+
+
+def refusal(c, ended):
+    """What would make a stop or the installer refuse, known before anything stops: "" or the reason."""
+    from hubi6.codex_update import read_state
+    from hubi6.core.model import State
+    if read_state(c).get("installing"):
+        return "aktualizacja Codexa została przerwana w połowie; dokończ ją: hubi codex-update now"
+    odd = [label({"kind": w.record.kind, "repo": w.record.repo.path, "instance": w.record.instance}) for w in ended if w.state != State.EXITED]
+    return "stan tych sesji jest niejasny, sprawdź je w menu (i): "+", ".join(odd) if odd else ""
 
 
 def present(app):
@@ -136,7 +151,9 @@ def prepare(argv, root):
         print(f"Masz już tę wersję ({revision(installed)[:12]})")
         return 0
     app = App(c)
-    sessions, _ = present(app)
+    sessions, ended = present(app)
+    if refusal(c, ended):
+        raise SystemExit("Nic nie zatrzymano: "+refusal(c, ended))
     # The unit gives its sessions this PATH: a bare one would leave Codex without node.
     path = autostart.login_path(c)
     for name in sorted({c.agents[w.record.kind][0] for w in sessions if w.record.kind in c.agents}|{"tmux", "git"}):
@@ -162,6 +179,7 @@ def prepare(argv, root):
     if started.returncode:
         raise SystemExit("Nie udało się uruchomić aktualizacji: "+started.stderr.strip())
     print(f"Aktualizuję {revision(installed)[:12]} → {revision(source)[:12]}, sesji do przywrócenia: {len(sessions)}.")
+    print("Przepadną tylko budziki i czekania ustawione w rozmowach (np. „sprawdź za godzinę”); przypomnij o nich sesjom.")
     print(f"Sesje zatrzymają się na chwilę i wrócą same. Przebieg: {work/'log'}", flush=True)
     return follow(work/"log")
 
@@ -203,7 +221,11 @@ def resume_timers(paused):
 
 
 def install(bundle, extra=()):
-    done = run(sys.executable, "-B", Path(bundle)/"install.py", "install", *extra, cwd="/", timeout=300)
+    """"" when installed, else why not. Never raises: the way back depends on the answer."""
+    try:
+        done = run(sys.executable, "-B", Path(bundle)/"install.py", "install", *extra, cwd="/", timeout=300)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"instalator: {type(e).__name__}"
     return "" if done.returncode == 0 else (done.stderr.strip() or f"kod {done.returncode}")
 
 
@@ -211,27 +233,69 @@ def healthy(hubi):
     """Whether the installed Hubi answers and its runtime is whole (a missing agent is not its fault)."""
     try:
         return json.loads(run(hubi, "doctor").stdout).get("runtime_ready") is True
-    except (ValueError, OSError, subprocess.TimeoutExpired):
+    except Exception:  # noqa: BLE001 - no answer it can read is not a healthy one
         return False
 
 
 def start(hubi, sessions):
-    """Start each one; returns those that do not run a moment later."""
+    """Start each one that does not run; returns those that do not run a moment later. Never raises."""
+    def running():
+        try:
+            listed = json.loads(run(hubi, "list", "--json").stdout)["workloads"]
+            return {(w["type"], w["repo"], w["instance"]) for w in listed if w["state"] in ("RUNNING", "ATTACHED")}
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
+            say(f"BŁĄD: nie da się odczytać listy sesji: {type(e).__name__}")
+            return set()
     def missing():
-        listed = json.loads(run(hubi, "list", "--json").stdout or "{}").get("workloads", [])
-        up = {(w["type"], w["repo"], w["instance"]) for w in listed if w["state"] in ("RUNNING", "ATTACHED")}
+        up = running()
         return [s for s in sessions if (s["kind"], s["repo"], s["instance"]) not in up]
     for s in missing():
-        done = run(hubi, "start", s["kind"], s["repo"], "--instance", s["instance"], *([] if s["kind"] == "terminal" else ["--resume"]), timeout=300)
-        say(f"wróciła: {label(s)}" if done.returncode == 0 else f"BŁĄD: {label(s)}: {done.stderr.strip()}")
+        try:
+            done = run(hubi, "start", s["kind"], s["repo"], "--instance", s["instance"], *([] if s["kind"] == "terminal" else ["--resume"]), timeout=300)
+            say(f"uruchomiona: {label(s)}" if done.returncode == 0 else f"BŁĄD: {label(s)}: {done.stderr.strip()}")
+        except (OSError, subprocess.SubprocessError) as e:
+            say(f"BŁĄD: {label(s)}: {type(e).__name__}")
     time.sleep(5)                                     # an agent that cannot run ends right after its start
     return missing()
+
+
+def stop(hubi, app, workloads, keep):
+    """Stop each one; those in keep stay on the list for a host restart. Returns what went wrong. Never raises."""
+    from hubi6 import autostart
+    stuck = []
+    for w in workloads:
+        name = label({"kind": w.record.kind, "repo": w.record.repo.path, "instance": w.record.instance})
+        try:
+            done = run(hubi, "stop", w.record.id)
+            if done.returncode:
+                stuck.append(f"{name}: {done.stderr.strip()}")
+            if w.record.key in keep:
+                autostart.want(app, w.record)         # a host restart in between brings it back
+        except Exception as e:  # noqa: BLE001 - the others must still come back
+            stuck.append(f"{name}: {type(e).__name__}")
+    return stuck
+
+
+def swap(work, hubi, installed, kept, app, workloads, keep, extra):
+    """Stop the sessions and install; "" or why the new version is not in place."""
+    stuck = stop(hubi, app, workloads, keep)
+    if stuck:
+        return "nie zatrzymały się: "+"; ".join(stuck)
+    say(f"zatrzymano sesji: {len(workloads)}; instaluję {revision(work/'next')[:12]}")
+    failure = install(work/"next", extra)
+    if not failure and not healthy(hubi):
+        failure = "po instalacji hubi doctor zgłasza błąd"
+    if failure and (revision(installed) != revision(kept) or not healthy(hubi)):
+        again = install(kept, ["--allow-dirty"])
+        say("wróciła poprzednia wersja" if not again else f"BŁĄD: poprzednia wersja też się nie zainstalowała: {again}")
+    return failure
 
 
 def replace(work, own, now=False, extra=()):
     """In the unit: stop, install, start. Returns the exit code.
 
-    own: the scope the command was typed in; its session works on this very command."""
+    own: the scope the command was typed in; its session works on this very command.
+    From the first stop on, whatever happens, every session that ran is started again."""
     sys.path.insert(0, str(work/"next"))
     from hubi6 import autostart
     from hubi6.codex_restart import scope_processes
@@ -239,40 +303,33 @@ def replace(work, own, now=False, extra=()):
     from hubi6.services import App
     c = Config.load()
     app = App(c)
-    hubi, installed = c.home/".local/bin/hubi6", c.home/".local/lib/hubi6"
+    hubi, installed, kept = c.home/".local/bin/hubi6", c.home/".local/lib/hubi6", work/"kept"
     paused = pause_timers()
     try:
         found, ended = present(app)
+        why = refusal(c, ended)
         busy = [] if now else working(app, found, scope_processes, own)
-        if busy:
-            say("Nic nie zatrzymano, w międzyczasie zaczęła się praca: "+"; ".join(f"{n} {why}" for n, why in busy))
+        if why or busy:
+            say("Nic nie zatrzymano: "+(why or "w międzyczasie zaczęła się praca: "+"; ".join(f"{n} {w}" for n, w in busy)))
             return 3
         sessions = [{"kind": w.record.kind, "repo": w.record.repo.path, "instance": w.record.instance} for w in found]
-        kept = work/"kept"
+        keep = {w.record.key for w in found}|set(autostart.load(c))
         shutil.rmtree(kept, ignore_errors=True)
         shutil.copytree(installed, kept, ignore=shutil.ignore_patterns("__pycache__"))
-        stuck, wanted = [], autostart.load(c)
-        for w in found+ended:
-            done = run(hubi, "stop", w.record.id)
-            if done.returncode:
-                stuck.append(f"{w.record.kind} {w.record.repo.path}: {done.stderr.strip()}")
-            if w in found or w.record.key in wanted:
-                autostart.want(app, w.record)         # a host restart in between brings it back
-        failure = "nie zatrzymały się: "+"; ".join(stuck) if stuck else ""
-        if not failure:
-            say(f"zatrzymano sesji: {len(found)}; instaluję {revision(work/'next')[:12]}")
-            failure = install(work/"next", extra)
-            if not failure and not healthy(hubi):
-                failure = "po instalacji hubi doctor zgłasza błąd"
-            if failure and (revision(installed) != revision(kept) or not healthy(hubi)):
-                again = install(kept, ["--allow-dirty"])
-                say("wróciła poprzednia wersja" if not again else f"BŁĄD: poprzednia wersja też się nie zainstalowała: {again}")
+        try:
+            failure = swap(work, hubi, installed, kept, app, found+ended, keep, extra)
+        except Exception as e:  # noqa: BLE001 - the sessions are stopped: they come back whatever it was
+            failure = f"{type(e).__name__}: {e}"
         down = start(hubi, sessions)
-        if not failure:
-            shutil.rmtree(work/"previous", ignore_errors=True)
-            kept.rename(work/"previous")
+        try:
+            autostart.report_asking(app, [w.record.id for w in present(app)[0]], say=say)
+        except Exception as e:  # noqa: BLE001 - only a hint for the owner
+            say(f"nie wiadomo, czy któraś sesja czeka na wybór: {type(e).__name__}")
         if failure:
             say("BŁĄD: nie zaktualizowano: "+failure)
+        else:
+            shutil.rmtree(work/"previous", ignore_errors=True)
+            kept.rename(work/"previous")
         if down:
             say("BŁĄD: nie działają: "+", ".join(label(s) for s in down)+". Uruchom je w menu Hubi (r); powrót do poprzedniej wersji: make upgrade ARGS=--back")
         if failure or down:
