@@ -350,9 +350,10 @@ settle = 30    # tyle sekund adres ma odpowiadać bez przerwy, domyślnie 30
 Po restarcie hosta Codex i terminale wracają od razu, a sesje Claude dopiero, gdy
 wszystkie adresy odpowiadają, najpóźniej po limicie. Hubi wysyła samo GET, bez
 tokenu i z pominięciem proxy: brak połączenia, 404 i 5xx znaczą „jeszcze nie”,
-każda inna odpowiedź (też 401 i 405) „gotowe”. Gdy musiał czekać, adres ma
-odpowiadać jeszcze przez `settle`: Home Assistant udostępnia go, zanim wczyta
-integracje, które dają narzędzia. Czekanie i usługę, która nie wstała, widać w
+każda inna odpowiedź (też 401 i 405) „gotowe”. Adres ma jeszcze odpowiadać przez
+`settle`, bo Home Assistant udostępnia go, zanim wczyta integracje, które dają
+narzędzia. Tylko gdy host działa już ponad 10 min i wszystko odpowiada od razu,
+Hubi nie czeka wcale. Czekanie i usługę, która nie wstała, widać w
 menu i w `hubi list`. Bez pliku nic się nie zmienia; z błędem w pliku Hubi nie
 czeka, a `hubi restore` podaje powód. Sesję Claude można w tym czasie uruchomić ręcznie.
 

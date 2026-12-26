@@ -82,7 +82,8 @@ class Served(unittest.TestCase):
 
 class Probe(Served):
     def test_which_answers_mean_ready(self):
-        for code, expected in ((404, False), (500, False), (503, False), (200, True), (302, True), (401, True), (405, True)):
+        for code, expected in ((404, False), (500, False), (503, False), (200, True), (302, True), (405, True),
+                               (401, restore_wait.REFUSED), (403, restore_wait.REFUSED)):
             url, seen = self.serve(code)
             self.assertEqual(restore_wait.ready(url), expected, code)
             self.assertEqual(len(seen), 1, code)                      # a redirect is not followed
@@ -112,18 +113,42 @@ class Probe(Served):
 
 
 class Wait(Base):
-    def run_wait(self, answers, limit=180):
+    def run_wait(self, answers, limit=180, up=86400):
         """answers(address, seconds since the start) says whether it is ready."""
         self.time, self.said = 0.0, []
         def sleep(s):
             self.time += s
         return restore_wait.wait(self.c, restore_wait.Settings([URL, "http://b/"], limit), probe=lambda u: answers(u, self.time),
-                                 sleep=sleep, clock=lambda: self.time, say=self.said.append)
+                                 sleep=sleep, clock=lambda: self.time, say=self.said.append, up=lambda: up+self.time)
 
     def test_ready_at_once_does_not_wait_or_speak(self):
         self.assertEqual(self.run_wait(lambda u, t: True), [])
         self.assertEqual((self.time, self.said), (0, []))
         self.assertFalse(restore_wait.note(self.c).exists())
+
+    def test_ready_at_once_on_a_host_that_has_just_started_still_settles(self):
+        self.assertEqual(self.run_wait(lambda u, t: True, up=5), [])
+        self.assertTrue(restore_wait.SETTLE <= self.time <= restore_wait.SETTLE+restore_wait.PAUSE, self.time)
+        self.assertIn("host dopiero wstał", self.said[0])
+
+    def test_an_address_that_refuses_is_asked_once(self):
+        asked = []
+        def answers(u, t):
+            asked.append(u)
+            return restore_wait.REFUSED if u == URL else t >= 10
+        self.assertEqual(self.run_wait(answers), [])
+        self.assertEqual(asked.count(URL), 1)
+        self.assertGreater(asked.count("http://b/"), 10)
+        self.assertGreaterEqual(self.time, 10+restore_wait.SETTLE)
+
+    def test_a_good_restore_clears_the_note_of_a_bad_one(self):
+        self.run_wait(lambda u, t: False)
+        self.assertIsNotNone(restore_wait.summary(self.c))
+        self.run_wait(lambda u, t: True)
+        self.assertIsNone(restore_wait.summary(self.c))
+
+    def test_uptime_is_read_from_the_system(self):
+        self.assertGreater(restore_wait.uptime(), 0)
 
     def test_ready_after_a_while_gets_time_to_settle(self):
         self.assertEqual(self.run_wait(lambda u, t: u == "http://b/" or t >= 28), [])

@@ -145,9 +145,13 @@ def restore(app, *, wait=60, pause=1.0, sleep=time.sleep, say=line, stopping=shu
         start_missing(app, snapshot, lambda kind: kind != "claude", started, failed, pause, sleep, say, stopping)
         live = {w.record.key for w in snapshot.workloads if w.state in LIVE}
         if any(e["kind"] == "claude" and key not in live for key, e in load(app.c).items()):
-            services(app.c, settings, sleep=sleep, say=say)
+            try:
+                services(app.c, settings, sleep=sleep, say=say)
+            except Exception as e:  # noqa: BLE001 - whatever it is, the sessions come back
+                say(f"BŁĄD czekania na usługi: {type(e).__name__}: {e}; wznawiam bez niego")
         # Minutes may have passed: the owner may have started or stopped something meanwhile.
         snapshot = runtime(app, wait, sleep)
+        prune(app, snapshot, stopping=stopping)
         start_missing(app, snapshot, lambda kind: kind == "claude", started, failed, pause, sleep, say, stopping)
     else:
         start_missing(app, snapshot, lambda kind: True, started, failed, pause, sleep, say, stopping)

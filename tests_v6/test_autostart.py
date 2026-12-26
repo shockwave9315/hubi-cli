@@ -218,6 +218,25 @@ class WaitForServices(WantedBase):
         self.restore(services)
         self.assertEqual([i for _, _, i, _ in self.app.started], ["c"])
 
+    def test_a_session_started_and_closed_during_the_wait_is_dropped(self):
+        self.configure()
+        a = self.add("claude", "a")
+        self.add("claude", "b")
+        def services(*args, **kw):
+            self.app.workloads = [SimpleNamespace(record=a, state=State.EXITED, session=SimpleNamespace(exit_status=0, exit_signal=None))]
+        started, failed = self.restore(services)
+        self.assertEqual(([i for _, _, i, _ in self.app.started], failed), (["b"], []))
+        self.assertNotIn(a.key, autostart.load(self.app.c))
+
+    def test_an_error_in_the_wait_never_holds_the_sessions_back(self):
+        self.configure()
+        self.add("claude", "a")
+        def services(*args, **kw):
+            raise RuntimeError("coś nowego")
+        started, failed = self.restore(services)
+        self.assertEqual((len(started), failed), (1, []))
+        self.assertTrue(any("RuntimeError: coś nowego" in s for s in self.said), self.said)
+
     def test_a_wrong_file_never_holds_the_sessions_back(self):
         self.configure("wait_for = 7\n")
         self.add("claude", "a")

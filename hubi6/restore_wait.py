@@ -19,7 +19,8 @@ Hubi sends a plain GET, never a POST and never a token. No connection, 404 and
 Served is not complete: Home Assistant registers the address before it loads
 the integrations whose tools it offers, and does not announce later ones. That
 cannot be seen without a token, so the address must answer for `settle` seconds
-in a row before the sessions start, unless it answered at the first look.
+in a row before the sessions start. Only a host that has been up for a while,
+where `hubi restore now` is typed by hand, skips that when all answer at once.
 Whatever happens, the sessions start when the limit is over.
 """
 import contextlib
@@ -39,6 +40,7 @@ LIMIT = 180
 PROBE_TIMEOUT = 3
 PAUSE = 2
 SETTLE = 30
+FRESH = 600                 # so long after the host's start a service may still be loading
 SHOW_LATE_FOR = 3600
 
 
@@ -49,6 +51,9 @@ class FileError(HubiError):
 class Settings:
     def __init__(self, urls=(), limit=LIMIT, settle=SETTLE):
         self.urls, self.limit, self.settle = list(urls), limit, settle
+
+
+REFUSED = "refused"
 
 
 def path(c):
@@ -98,7 +103,16 @@ def hour(ts):
     return when(ts)[-5:]
 
 
+def uptime():
+    try:
+        with open("/proc/uptime") as f:
+            return float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 0.0                                      # unknown: wait rather than start too early
+
+
 def ready(url, opener=None):
+    """True, False, or REFUSED: served, but every question counts there as a failed login, so it is not asked again."""
     # Services of the owner's own network: a proxy from the environment would answer in their place.
     opener = opener or urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
     try:
@@ -106,35 +120,52 @@ def ready(url, opener=None):
             return True
     except urllib.error.HTTPError as e:
         e.close()
-        return e.code != 404 and e.code < 500
+        return REFUSED if e.code in (401, 403) else e.code != 404 and e.code < 500
     except (OSError, ValueError, http.client.HTTPException):
         return False
 
 
-def wait(c, settings, *, probe=ready, sleep=time.sleep, clock=time.monotonic, say=print):
+def wait(c, settings, *, probe=ready, sleep=time.sleep, clock=time.monotonic, say=print, up=uptime):
     """Return the addresses that still do not answer at the limit; [] when all do."""
     urls, limit = settings.urls, settings.limit
     end, since = clock()+limit, None
-    missing = [u for u in urls if not probe(u)]
-    if not missing:
+    refused = set()
+
+    def look():
+        out = []
+        for u in urls:
+            answer = u in refused or probe(u)
+            if answer == REFUSED:
+                refused.add(u)
+            if not answer:
+                out.append(u)
+        return out
+    missing = look()
+    if not missing and up() >= FRESH:
+        forget(c)                                       # what a restore before this one missed is there now
         return []
-    say(f"czekam na {names(missing)}, najwyżej {limit:g} s; potem wrócą sesje Claude")
-    remember(c, {"waiting": names(missing), "until": time.time()+limit})
+    say(f"czekam na {names(missing)}, najwyżej {limit:g} s; potem wrócą sesje Claude" if missing else
+        f"{names(urls)} odpowiada, ale host dopiero wstał: czekam jeszcze {min(limit, settings.settle):g} s; potem wrócą sesje Claude")
+    remember(c, {"waiting": names(missing or urls), "until": time.time()+limit})
     while clock() < end:
         since = None if missing else clock() if since is None else since
         if since is not None and clock()-since >= settings.settle:
             break
         sleep(PAUSE)
-        missing = [u for u in urls if not probe(u)]
+        missing = look()
     if missing:
         say(f"UWAGA: {names(missing)} nie odpowiada po {limit:g} s; sesje Claude wracają mimo to. "
             "Gdy zabraknie im narzędzi: w sesji /mcp, wybierz serwer i Reconnect")
         remember(c, {"late": names(missing), "at": time.time()})
     else:
         say("usługi odpowiadają")
-        with contextlib.suppress(OSError):
-            note(c).unlink(missing_ok=True)
+        forget(c)
     return missing
+
+
+def forget(c):
+    with contextlib.suppress(OSError):
+        note(c).unlink(missing_ok=True)
 
 
 def remember(c, data):
