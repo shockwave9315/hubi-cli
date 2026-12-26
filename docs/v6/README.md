@@ -378,11 +378,6 @@ verify owner signals, sockets and cgroup writes are denied. `tools/test_v6.py`
 always tears down the lab in finally. For focused development, use
 `sudo python3 tools/v6_lab.py create|sync|run|cleanup` explicitly.
 
-The input audit is preserved in [AUDIT_INPUT.md](AUDIT_INPUT.md); the owner's
-implementation request supersedes its optional v5 fix and cutover suggestions.
-The [implementation report](IMPLEMENTATION_REPORT.md) maps all 19 contracts and
-F1–F15 to code/tests, records measurements, isolation and live fingerprints.
-
 ## Doctor and exit semantics
 
 Doctor is read-only and returns JSON status PASS/WARN/FAIL. PASS means all core
