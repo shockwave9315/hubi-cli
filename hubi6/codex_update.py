@@ -461,9 +461,13 @@ class Updater:
 
 def due(state, now):
     """Whether tonight's look at npm (4:00 Polish time) is still to be done."""
-    from zoneinfo import ZoneInfo
     import datetime
-    local = datetime.datetime.fromtimestamp(now, ZoneInfo(ZONE))
+    try:
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo(ZONE)
+    except Exception:  # noqa: BLE001 - a host without the time zone database: 4:00 UTC rather than never
+        zone = datetime.timezone.utc
+    local = datetime.datetime.fromtimestamp(now, zone)
     night = local.replace(hour=4, minute=0, second=0, microsecond=0)
     if night > local:
         night = (night-datetime.timedelta(days=1)).replace(hour=4)

@@ -72,12 +72,15 @@ class FixsetUnitTests(unittest.TestCase):
         app.snapshot.return_value = snapshot
         app.systemd.linger.return_value = 'yes'
         app.systemd.capabilities.return_value = True
-        for missing in ('codex', 'claude', 'gh', 'git', 'tmux', 'systemd-run', 'loginctl'):
-            with patch('hubi6.doctor.shutil.which', side_effect=lambda name: None if name == missing else '/bin/mock'), patch('hubi6.doctor.check_layout', return_value=True):
+        # One agent is enough and gh is optional; without any agent Hubi runs, but only terminals.
+        for missing, status in (('codex', 'PASS'), ('claude', 'PASS'), ('gh', 'PASS'), ('codex claude', 'WARN'), ('git', 'FAIL'),
+                                ('tmux', 'FAIL'), ('systemd-run', 'FAIL'), ('loginctl', 'FAIL')):
+            with patch('hubi6.doctor.shutil.which', side_effect=lambda name: None if name in missing.split() else '/bin/mock'), patch('hubi6.doctor.check_layout', return_value=True):
                 result = doctor(app)
-                self.assertEqual(result['status'], 'WARN' if missing in ('codex','claude','gh') else 'FAIL')
-                self.assertFalse(result['ready'])
-                self.assertEqual(result['runtime_ready'], missing in ('codex','claude','gh'))
+                self.assertEqual(result['status'], status, missing)
+                self.assertEqual(result['ready'], status == 'PASS')
+                self.assertEqual(result['runtime_ready'], status != 'FAIL')
+                self.assertEqual(bool(result['checks']['optional_missing']), status != 'FAIL')
 
     def test_empty_short_and_ambiguous_prefixes(self):
         from unittest.mock import Mock

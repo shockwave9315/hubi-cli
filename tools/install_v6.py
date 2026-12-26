@@ -49,6 +49,30 @@ def remove_owned(path, expected):
     path.unlink()
 
 
+HELPERS = ("hubi6-restore.service", "hubi6-codex-resume.timer", "hubi6-codex-update.timer",
+           "hubi6-codex-resume.service", "hubi6-codex-update.service")
+
+
+def remove_helpers(units):
+    """The units Hubi writes itself (`hubi restore on` and the Codex timers): they call the program being removed."""
+    present = [name for name in HELPERS if (units/name).is_file()]
+    if present:
+        run("systemctl", "--user", "disable", "--now", *present, check=False)
+        for name in present:
+            (units/name).unlink(missing_ok=True)
+
+
+def reachable():
+    """A login through su or sudo has no user manager: say so instead of a failed command."""
+    try:
+        done = run("systemctl", "--user", "show-environment", check=False)
+    except FileNotFoundError:
+        raise SystemExit("Hubi: brak systemd (polecenia systemctl); Hubi działa tylko na Linuksie z systemd")
+    if done.returncode:
+        raise SystemExit("Hubi: nie widać Twojej sesji systemd ("+(done.stderr.strip() or "brak odpowiedzi")+").\n"
+                         "Zaloguj się na to konto wprost przez SSH, nie przez su ani sudo, i włącz: loginctl enable-linger $USER")
+
+
 def zero_state(c):
     # Check ALL v6 runtime IDs on this UID, not only the selected journal.
     from hubi6.adapters.systemd import parse_units, PROPERTIES
@@ -83,6 +107,7 @@ def main():
     from hubi6.storage import atomic_json, private_json
     from hubi6.adapters.git import Git
     from hubi6.adapters.process import Runner
+    reachable()
     c = Config.load()
     prefix = c.home/".local/lib/hubi6"
     bin_dir = c.home/".local/bin"
@@ -113,6 +138,7 @@ def main():
         private_dir(registry, create=True)
         bin_dir.mkdir(parents=True, exist_ok=True)
         config.mkdir(parents=True, exist_ok=True, mode=0o700)
+        config.chmod(0o700)                  # made by hand before the install (config.toml) it is often 0755
         units.mkdir(parents=True, exist_ok=True)
         run("systemctl", "--user", "stop", "hubi6-tmux.service", check=False)
         if prefix.exists():
@@ -135,7 +161,9 @@ def main():
                                "revision": (bundle/"REVISION").read_text().strip()})
         run("systemctl", "--user", "daemon-reload")
         run("systemctl", "--user", "enable", "--now", "hubi6-tmux.service")
-        print("Installed v6; run hubi6 doctor (full PASS required before owner smoke)")
+        print("Zainstalowano Hubi. Sprawdź: hubi6 doctor (ma pokazać PASS)")
+        if str(bin_dir) not in os.environ.get("PATH", "").split(":"):
+            print(f"{bin_dir} nie ma jeszcze w PATH: wyloguj się i zaloguj ponownie. Do tego czasu: {bin_dir}/hubi6 doctor")
     else:
         if not manifest.is_file():
             if any(path.exists() or path.is_symlink() for path in
@@ -144,12 +172,15 @@ def main():
             if registry.exists():
                 private_dir(registry)
                 registry.rmdir()  # An empty registry after a completed cleanup is safe.
-            print("V6 is already uninstalled")
+            print("Hubi jest już odinstalowane")
             return 0
         private_dir(registry)
+        if config.is_dir() and not config.is_symlink():
+            config.chmod(0o700)              # refused later, it would leave half an uninstall
         data = private_json(manifest)
         data["uninstalling"] = True
         atomic_json(manifest, data)  # Retain ownership receipts until ALL cleanup succeeds.
+        remove_helpers(units)
         run("systemctl", "--user", "disable", "--now", "hubi6-tmux.service", check=False)
         from hubi6.adapters.systemd import Systemd
         stopped = Systemd(c, Runner()).unit(c.service)
@@ -202,7 +233,7 @@ def main():
         remove_owned(backup, data.get("backup_sha256", ""))
         manifest.unlink()
         registry.rmdir()
-        print("Uninstalled v6; no workloads restored. Re-enable v5 explicitly for rollback.")
+        print("Odinstalowano Hubi. Repozytoria i rozmowy zostały.")
         if issues:
             print("Some repos were unreadable; workspace UUIDs there were preserved.")
     return 0
@@ -212,5 +243,5 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as e:
-        print("Hubi v6 install: "+str(e), file=sys.stderr)
+        print("Hubi install: "+str(e), file=sys.stderr)
         raise SystemExit(2)

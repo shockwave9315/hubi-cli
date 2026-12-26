@@ -24,7 +24,7 @@ class Light(unittest.TestCase):
     def test_defaults_without_a_file(self):
         self.assertEqual(self.settings(), {
             "autoCompactWindow": 280000, "precomputeCompactionEnabled": False, "skillListingMaxDescChars": 100,
-            "disableClaudeAiConnectors": True, "enabledPlugins": {"dart-flutter@dart-flutter": False}})
+            "enabledPlugins": {"dart-flutter@dart-flutter": False}})
         self.assertEqual(light.summary(self.conf), "")
 
     def test_flutter_stays_where_there_is_a_pubspec(self):
@@ -40,11 +40,11 @@ class Light(unittest.TestCase):
         self.assertIn("enabledPlugins", self.settings())
 
     def test_the_owners_file_changes_only_what_it_names(self):
-        self.write('window = 400000\nconnectors = true\n[plugins]\n')
+        self.write('window = 400000\nconnectors = false\n[plugins]\n')
         found = self.settings()
         self.assertEqual(found["autoCompactWindow"], 400000)
         self.assertEqual(found["skillListingMaxDescChars"], 100)
-        self.assertNotIn("disableClaudeAiConnectors", found)
+        self.assertIs(found["disableClaudeAiConnectors"], True)
         self.assertNotIn("enabledPlugins", found)
 
     def test_enabled_false_passes_nothing(self):

@@ -254,8 +254,9 @@ def login_path(c, run=subprocess.run):
 def switch(app, on, *, run=subprocess.run, path=None):
     """Install and enable, or disable and remove, the restore unit.
 
-    Sessions get the PATH of the owner's login shell at boot; it must find Hubi
-    and every agent now, or the unit is refused."""
+    Sessions get the PATH of the owner's login shell at boot. It must find Hubi
+    and every agent that is used here (on this PATH, or in the list of sessions
+    to bring back), or the unit is refused. An agent never installed is no obstacle."""
     c = app.c
     unit = unit_path(c)
     if on:
@@ -263,8 +264,9 @@ def switch(app, on, *, run=subprocess.run, path=None):
         hubi = shutil.which("hubi6", path=path) or shutil.which("hubi", path=path)
         if not hubi:
             raise HubiError("Program unavailable: hubi6")
-        for argv in c.agents.values():
-            if not shutil.which(argv[0], path=path):
+        used = {e["kind"] for e in load(c).values()}
+        for kind, argv in c.agents.items():
+            if not shutil.which(argv[0], path=path) and (kind in used or shutil.which(argv[0])):
                 raise HubiError(f"Program unavailable: {argv[0]}")
         unit.parent.mkdir(parents=True, exist_ok=True)
         unit.write_text(unit_text(hubi, c.home))

@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from hubi6 import autostart
 from hubi6.core.model import HubiError, State, key_id
@@ -322,9 +323,24 @@ class Unit(unittest.TestCase):
 
     def test_refuses_a_path_without_the_agents(self):
         (self.bin/"codex").unlink()
-        with self.assertRaisesRegex(HubiError, "Program unavailable: codex"):
-            autostart.switch(self.app, True, run=self.fake_run, path=str(self.bin))
+        shell = str(self.bin.parent/"shell")
+        Path(shell).mkdir()
+        (Path(shell)/"codex").write_text("#!/bin/sh\n")
+        (Path(shell)/"codex").chmod(0o755)
+        with mock.patch.dict("os.environ", PATH=shell):        # here it works, after a restart it would not
+            with self.assertRaisesRegex(HubiError, "Program unavailable: codex"):
+                autostart.switch(self.app, True, run=self.fake_run, path=str(self.bin))
         self.assertFalse(autostart.enabled(self.app.c))
+
+    def test_one_agent_is_enough_unless_the_other_has_a_session_to_bring_back(self):
+        (self.bin/"codex").unlink()
+        with mock.patch.dict("os.environ", PATH=str(self.bin)):
+            autostart.switch(self.app, True, run=self.fake_run, path=str(self.bin))
+            self.assertTrue(autostart.enabled(self.app.c))
+            autostart.switch(self.app, False, run=self.fake_run)
+            with mock.patch.object(autostart, "load", return_value={"k": {"kind": "codex"}}):
+                with self.assertRaisesRegex(HubiError, "Program unavailable: codex"):
+                    autostart.switch(self.app, True, run=self.fake_run, path=str(self.bin))
 
 
 if __name__ == "__main__":

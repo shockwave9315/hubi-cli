@@ -12,6 +12,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from hubi6 import codex_update as cu
 from hubi6.core.model import HubiError
@@ -103,6 +104,13 @@ class Fake(unittest.TestCase):
 
 
 class Update(Fake):
+    def test_a_host_without_time_zones_still_updates_at_night(self):
+        from hubi6.codex_update import due
+        noon = 1798286400                              # 26.12.2026 12:00 UTC
+        with mock.patch("zoneinfo.ZoneInfo", side_effect=KeyError("Europe/Warsaw")):
+            self.assertTrue(due({"checked": noon-86400}, noon))
+            self.assertFalse(due({"checked": noon-3600}, noon))
+
     def test_updates_and_checks_when_no_codex_runs(self):
         s = self.updater().update()
         self.assertEqual(s["result"], "updated")

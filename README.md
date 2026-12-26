@@ -6,7 +6,7 @@ własnym scope `systemd --user` i własnej sesji tmux, a SSH i samo menu można 
 każdej chwili zamknąć.
 
 ```text
- HUBI v6  ● runtime OK                                      00:24
+ HUBI v7  ● runtime OK                                      00:24
 
  AGENCI I TERMINALE  3
  1  ✳  claude/1          hubi-cli        pracuje ◐         18 min
@@ -22,8 +22,8 @@ każdej chwili zamknąć.
  i szczegóły  r repo  g GitHub  ? pomoc  q shell  x rozłącz
 ```
 
-Aktualna wersja to **v6**: Python 3.11+, sama biblioteka standardowa, pakiet
-`hubi6`. Skrypt `hubi` w katalogu głównym to poprzednia wersja v5 w Bashu,
+Aktualna wersja to **v7**: Python 3.11+, sama biblioteka standardowa. Pakiet,
+katalogi i usługi nazywają się dalej `hubi6`. Skrypt `hubi` w katalogu głównym to poprzednia wersja v5 w Bashu,
 zostawiona na wypadek wycofania zmian ([opis v5](docs/v5/README.md)).
 
 ## Co potrafi
@@ -48,15 +48,33 @@ zostawiona na wypadek wycofania zmian ([opis v5](docs/v5/README.md)).
   poleceniem. Sam strażnik jest w repozytorium (`guard/`, instalacja
   `bash guard/install.sh`).
 
-Restart maszyny kończy sesje. Rozmowę z agentem wznowisz potem klawiszem `r`
-przy starcie.
+Restart maszyny kończy sesje. Po `hubi restore on` wracają same, każda do swojej
+rozmowy; bez tego rozmowę wznowisz klawiszem `r` przy starcie.
 
 ## Wymagania
 
 - Linux z `systemd --user` i włączonym linger: `loginctl enable-linger $USER`
-- Python 3.11 lub nowszy, tmux, git
-- `claude` lub `codex` w PATH
+- Python 3.11 lub nowszy (Debian 12 i Ubuntu 24.04 mają; Ubuntu 22.04 ma za stary),
+  tmux jako `/usr/bin/tmux`, `git`, `make`
+- zalogowany `claude` albo `codex` w PATH; wystarczy jeden z nich
+- `node` i `npm`, jeśli używasz Codexa: Hubi aktualizuje go przez `npm install -g`.
+  Musi się to udawać bez sudo, czyli npm z nvm albo z własnym katalogiem
+  (`npm config set prefix ~/.npm-global` i `~/.npm-global/bin` w PATH)
 - `gh` z zalogowanym kontem, jeśli chcesz listę z GitHuba
+
+Używane na co dzień na Debianie 13 z tmux 3.7, Claude Code 2.1.358 i Codexem 0.180.
+Na starszych Claude Code i Codexie mogą nie działać flagi, z którymi Hubi je uruchamia.
+
+> **Uprawnienia.** Hubi uruchamia Claude z `--permission-mode bypassPermissions`:
+> Claude wykonuje polecenia i zmienia pliki **bez pytania**, z prawami Twojego konta.
+> To wygodne na osobnej maszynie do pracy, a ryzykowne na komputerze z prywatnymi
+> danymi. Jeśli wolisz, żeby pytał, zapisz przed pierwszą sesją w
+> `~/.config/hubi6/config.toml`:
+>
+> ```toml
+> [agents]
+> claude = ["claude"]
+> ```
 
 ## Instalacja
 
@@ -67,10 +85,23 @@ git clone https://github.com/shockwave9315/hubi-cli ~/repos/hubi-cli
 cd ~/repos/hubi-cli
 make build
 python3 dist/hubi6/install.py install --as-hubi
-hubi doctor
+~/.local/bin/hubi doctor
 ```
 
-`hubi doctor` ma pokazać `PASS`. Instalator zakłada:
+`hubi doctor` ma pokazać `PASS`. Czego brakuje, a nie jest konieczne (drugi agent,
+`gh`), podaje w `optional_missing`. Potem wyloguj się i zaloguj ponownie: na
+świeżym koncie `~/.local/bin` trafia do PATH dopiero wtedy i samo `hubi` zacznie
+działać. Zaloguj się wprost przez SSH; po `su` i `sudo -u` nie ma sesji systemd.
+
+Po instalacji warto włączyć (każde osobno, wszystko jest domyślnie wyłączone):
+
+```console
+hubi restore on              # sesje wracają same po restarcie hosta
+hubi codex-resume on         # Codex rusza sam po odnowieniu limitu
+hubi codex-update timer on   # Codex się aktualizuje; bez tego zostaje na starej wersji
+```
+
+Instalator zakłada:
 
 | Co | Gdzie |
 |---|---|
@@ -81,7 +112,7 @@ hubi doctor
 
 Bez `--as-hubi` powstaje tylko polecenie `hubi6`. Instalator odmawia, gdy bundle
 zbudowano z niezacommitowanych zmian, gdy działa jeszcze v5 albo gdy istnieje
-jakakolwiek sesja v6.
+jakakolwiek sesja Hubi.
 
 ### Aktualizacja
 
@@ -101,7 +132,7 @@ hubi doctor
 python3 dist/hubi6/install.py uninstall
 ```
 
-Też wymaga zatrzymanych sesji. Usuwa pakiet, usługę, konfigurację i stan Hubi,
+Też wymaga zatrzymanych sesji. Usuwa pakiet, usługi i timery, konfigurację i stan Hubi,
 a jeśli instalator zastąpił wcześniejsze `hubi`, przywraca je. Repozytoriów nie
 rusza.
 
@@ -109,6 +140,8 @@ rusza.
 
 Dopisz zawartość [`config/hubi6-autologin.sh`](config/hubi6-autologin.sh) na
 **końcu `~/.profile`**. Nie do `~/.bashrc`, bo sesje dostałyby niepełny PATH.
+Gdy masz `~/.bash_profile` albo `~/.bash_login`, bash nie czyta `~/.profile`:
+dopisz to wtedy tam. Działa tylko w bashu.
 Wtedy `q` wychodzi do powłoki, a `x` kończy połączenie.
 
 Ominięcie menu: `ssh -t HOST 'HUBI_NOAUTO=1 bash -il'`.
@@ -261,7 +294,7 @@ Działają od następnego startu sesji. Zmienia je opcjonalny plik
 | `window` | `280000` | rozmowa jest streszczana ok. 33 tys. tokenów przed tym progiem (bez Hubi: ok. 367 tys.) |
 | `background_summary` | `false` | `true` = streszczenie pisane z wyprzedzeniem: bez czekania, ale po nim zostaje ok. 106 zamiast 62 tys. tokenów |
 | `descriptions` | `100` | ile znaków opisu każdego skilla widzi Claude; wszystkie skille działają dalej |
-| `connectors` | `false` | `true` = łączniki z claude.ai (Docs, Fleets, Gmail, Kalendarz, Dysk); pamięć, artefakty i Home Assistant działają bez nich |
+| `connectors` | `true` | `false` wyłącza łączniki z claude.ai (Docs, Fleets, Gmail, Kalendarz, Dysk), jeśli ich nie używasz; pamięć, artefakty i własne serwery MCP działają bez nich |
 | `[plugins]` | `"dart-flutter@dart-flutter" = "pubspec.yaml"` | wtyczka działa tylko w repo z tym plikiem (w głównym katalogu albo poziom niżej) |
 
 Błąd w tym pliku nie blokuje startu: działają wartości domyślne, a `hubi list`
@@ -353,7 +386,8 @@ hubi restore off     # wyłącz (lista zostaje)
 Usługa uruchamia Hubi przez nieinteraktywną powłokę logowania (`bash -l`),
 więc sesje dostają Twój pełny PATH z `~/.profile` z chwili restartu, także po
 zmianie wersji node albo Codexa. `hubi restore on` sprawdza, że w tym PATH są
-Hubi i wszyscy agenci. Wznowione sesje wstają bezczynne: nic do nich nie jest
+Hubi i agenci, których używasz; bez tego odmawia. Wystarczy sam Claude albo
+sam Codex. Wznowione sesje wstają bezczynne: nic do nich nie jest
 wysyłane, więc nie zużywają limitu, dopóki ktoś nie da im pracy. Usługa działa
 raz na start hosta, więc sesja, która się nie podnosi, nie jest wznawiana w
 kółko.
