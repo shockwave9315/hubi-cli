@@ -119,7 +119,7 @@ class Update(Fake):
         s = self.updater().update()
         self.assertEqual(s["result"], "waiting")
         self.assertEqual(self.installs(), [])
-        self.assertIn("czeka na zamknięcie Codexa", cu.summary(s)[1])
+        self.assertIn("czeka: Codex działa", cu.summary(s)[1])
 
     def test_a_codex_that_starts_between_the_checks_still_stops_the_install(self):
         calls = []
@@ -450,7 +450,7 @@ class Timer(unittest.TestCase):
         service, timer = cu.unit_texts("/home/u/.local/bin/hubi6", "/home/u/.npm-global/bin:/usr/bin", Path("/home/u"))
         self.assertIn("Environment=PATH=/home/u/.npm-global/bin:/usr/bin", service)
         self.assertIn("ExecStart=/home/u/.local/bin/hubi6 codex-update auto", service)
-        self.assertIn("OnCalendar=*-*-* 04:00:00 Europe/Warsaw", timer)
+        self.assertIn("OnCalendar=*:0/10", timer)
 
     def test_timer_on_writes_units_and_enables_off_removes(self):
         with tempfile.TemporaryDirectory() as t:
@@ -465,7 +465,7 @@ class Timer(unittest.TestCase):
             cu.timer(c, True, run=lambda argv, **kw: calls.append(argv), env={"PATH": str(bin_)})
             units = home/".config/systemd/user"
             self.assertTrue((units/"hubi6-codex-update.timer").exists())
-            self.assertIn(["systemctl", "--user", "enable", "--now", "hubi6-codex-update.timer"], calls)
+            self.assertIn(["systemctl", "--user", "restart", "hubi6-codex-update.timer"], calls)
             cu.timer(c, False, run=lambda argv, **kw: calls.append(argv), env={"PATH": str(bin_)})
             self.assertFalse((units/"hubi6-codex-update.timer").exists())
             self.assertFalse((units/"hubi6-codex-update.service").exists())

@@ -124,10 +124,11 @@ def parser():
     s.add_argument("--max-hours", metavar="GODZINY", help="najdłuższy czas pracy strażnika (WD_MAX_HOURS)")
     s = g.add_parser("version", help="wersje strażnika; z argumentem: przełącz na tę wersję i uruchom ponownie")
     s.add_argument("version", nargs="?", metavar="WERSJA", help="np. v4.8")
-    c = sub.add_parser("codex-update", help="aktualizacja Codexa: tylko gdy żaden Codex nie działa, sprawdzona, z powrotem",
+    c = sub.add_parser("codex-update", help="aktualizacja Codexa: gdy żaden Codex nie pracuje, sprawdzona, z powrotem",
                        description="status: stan ostatniej próby; now: zaktualizuj teraz; back: wróć do poprzedniej wersji "
-                                   "(ta zostaje pominięta); auto: to samo co now, uruchamiane przez timer; "
-                                   "timer on|off: nocna aktualizacja o 4:00 czasu polskiego")
+                                   "(ta zostaje pominięta); auto: uruchamiane przez timer; "
+                                   "timer on|off: aktualizacja o 4:00 czasu polskiego, a potem co 10 min, aż się uda. "
+                                   "Wolne sesje Codexa Hubi zamyka i przywraca w ich rozmowach.")
     c.add_argument("action", nargs="?", default="status", choices=("status", "now", "back", "auto", "timer"))
     c.add_argument("switch", nargs="?", choices=("on", "off"))
     c = sub.add_parser("codex-resume", help="Codex rusza sam po odnowieniu limitu: stan, włącz/wyłącz",
@@ -278,21 +279,26 @@ def execute(args):
         else:
             text = args.message
         request = ready = None
-        if args.type == "codex" and not args.no_enter:
-            from . import codex_reply                   # never a local codex_resume here: that is the command below
-            from .codex_resume import input_empty
-            ready = input_empty                         # never submit the owner's draft, never choose in a dialog
-            if not args.no_reply:
-                text, request = codex_reply.ask(app, args.repo, instance_of(args.instance), text, os.environ)
-        if request:
-            codex_reply.note(app, request)              # before the message: a fast answer must find it
-        try:
-            app.send(args.type, args.repo, instance_of(args.instance), text, enter=not args.no_enter, ready=ready)
-        except HubiError as e:
-            from .services import Pasted
-            if request and not isinstance(e, Pasted):   # it did not arrive; anything else (a kill) leaves the request open
-                codex_reply.forget(app.c, request)
-            raise
+        waits = contextlib.nullcontext()
+        if args.type == "codex":
+            from .codex_update import WAIT_NOTICE, start_lock
+            waits = start_lock(app.c, on_wait=lambda: app.notice(WAIT_NOTICE))   # an update may have closed it for a moment
+        with waits:
+            if args.type == "codex" and not args.no_enter:
+                from . import codex_reply                   # never a local codex_resume here: that is the command below
+                from .codex_resume import input_empty
+                ready = input_empty                         # never submit the owner's draft, never choose in a dialog
+                if not args.no_reply:
+                    text, request = codex_reply.ask(app, args.repo, instance_of(args.instance), text, os.environ)
+            if request:
+                codex_reply.note(app, request)              # before the message: a fast answer must find it
+            try:
+                app.send(args.type, args.repo, instance_of(args.instance), text, enter=not args.no_enter, ready=ready)
+            except HubiError as e:
+                from .services import Pasted
+                if request and not isinstance(e, Pasted):   # it did not arrive; anything else (a kill) leaves the request open
+                    codex_reply.forget(app.c, request)
+                raise
         if request:
             print("Wysłano. Gdy Codex skończy, jego odpowiedź przyjdzie do tej sesji sama. Nie szukaj jej na jego ekranie ani w plikach.")
     elif args.command == "attach":
@@ -353,10 +359,12 @@ def codex_update(app, args):
         if args.switch is None:
             raise HubiError("Say timer on or timer off")
         cu.timer(app.c, args.switch == "on")
-        print("Nocna aktualizacja Codexa włączona (04:00 czasu polskiego)." if args.switch == "on"
-              else "Nocna aktualizacja Codexa wyłączona.")
+        print("Aktualizacja Codexa włączona (o 04:00 czasu polskiego, potem co 10 min, aż się uda)." if args.switch == "on"
+              else "Aktualizacja Codexa wyłączona.")
         return 0
-    updater = cu.Updater(app.c)
+    from .codex_restart import Sessions
+    # By hand the owner is there and wants it now; the timer keeps out of anyone's way.
+    updater = cu.Updater(app.c, sessions=Sessions(app, quiet=60, attached=600) if args.action == "now" else Sessions(app))
     if args.action == "status":
         state = cu.read_state(app.c)
         print(f"Codex: {updater.installed() or 'brak'}")
@@ -368,9 +376,13 @@ def codex_update(app, args):
         if state.get("skipped"):
             print("Pominięte wersje: "+", ".join(state["skipped"]))
         return 0
-    state = updater.back() if args.action == "back" else updater.update()
+    state = updater.back() if args.action == "back" else updater.auto() if args.action == "auto" else updater.update()
+    if state is None:
+        return 0
     line = cu.summary(state)
     print(line[1] if line else state.get("detail", ""))
+    if state.get("restarting"):
+        return 1
     return {"updated": 0, "current": 0, "skipped": 0, "rolled_back": 0, "waiting": 3}.get(state.get("result"), 1)
 
 
