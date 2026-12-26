@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Hubi upgrades itself with one command: `git pull && make upgrade`.
+
+The installer needs every session stopped. This stops them, installs, and starts
+each again in its own conversation:
+
+1. build this checkout, refuse uncommitted changes, compare with what is installed;
+2. refuse while a session works (its name and why are printed), unless --now;
+3. hand over to a transient user unit: it must outlive the session or the SSH
+   connection the command was typed in. Everything after that is in its log;
+4. there: pause the Codex timers, stop the sessions through the installed Hubi
+   (which notes their conversations), install, start them again.
+
+Until a session runs again it stays on the list for a host restart, so a power cut
+in the middle brings it back too (with `hubi restore on`). The version replaced
+is kept: a failed install puts it back, and --back returns to it by hand.
+Only the standard library and commands of the installed Hubi are used here.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+UNIT = "hubi6-upgrade"
+TIMERS = ("hubi6-codex-resume", "hubi6-codex-update")
+SNAPSHOT = "/.claude/shell-snapshots/"                 # how Claude runs a command, also in the background
+
+
+def run(*argv, timeout=120, **kw):
+    return subprocess.run([str(a) for a in argv], capture_output=True, text=True, timeout=timeout, **kw)
+
+
+def say(text):
+    print(time.strftime("%H:%M:%S ")+text, flush=True)
+
+
+def revision(bundle):
+    try:
+        return (Path(bundle)/"REVISION").read_text().strip()
+    except OSError:
+        return ""
+
+
+def label(record):
+    name = "" if record["instance"] == "primary" else " "+record["instance"]
+    return f"{record['kind']} {Path(record['repo']).name}{name}"
+
+
+def working(app, workloads, processes, own=""):
+    """[(session, why)] that would lose something when stopped now. own: the scope this command runs in."""
+    from hubi6.codex_reply import requests
+    from hubi6.codex_resume import last_turn_event
+    from hubi6.core.model import key_id
+    statuses = app.claude_statuses(workloads)
+    asked = {key_id("codex", r["codex"]["repo"], r["codex"]["instance"]) for r in requests(app.c)}
+    out = []
+    for w in workloads:
+        if own and w.record.scope == own:
+            continue
+        inside, why = processes(w), None
+        commands = [argv for pid, (_, argv) in (inside or {}).items() if pid != w.session.pid]
+        if inside is None:
+            why = "nie widać jej procesów"
+        elif w.record.kind == "claude":
+            status = statuses.get(w.record.id)
+            if status != "idle":
+                why = {"waiting": "czeka na Twój wybór", None: "nie podaje, co robi"}.get(status, "pracuje")
+            elif any(SNAPSHOT in a for argv in commands for a in argv):
+                why = "ma polecenie uruchomione w tle"
+        elif w.record.kind == "codex":
+            file = app.codex_file(w)
+            last = last_turn_event(file) if file else None
+            if w.record.key in asked:
+                why = "ma zlecenie od innej sesji"
+            elif last and last.get("type") == "task_started":
+                why = "pracuje"
+        elif commands:
+            why = "ma uruchomiony program ("+os.path.basename((commands[0] or ["?"])[0])+")"
+        if why:
+            out.append((label({"kind": w.record.kind, "repo": w.record.repo.path, "instance": w.record.instance}), why))
+    return out
+
+
+def present(app):
+    """(sessions that run, sessions that ended or are damaged). The installer accepts neither."""
+    from hubi6.core.model import HubiError, State
+    s = app.runtime_snapshot()
+    if not s.tmux_known or not s.systemd_known:
+        raise HubiError("Runtime state UNKNOWN; inspect with: hubi doctor")
+    running = [w for w in s.workloads if w.state in (State.RUNNING, State.ATTACHED) and w.session]
+    return running, [w for w in s.workloads if w not in running and w.state != State.STOPPED]
+
+
+def own_scope():
+    return Path("/proc/self/cgroup").read_text().strip().rpartition("/")[2]
+
+
+def prepare(argv, root):
+    """Everything that can refuse, before anything stops. Returns the exit code."""
+    parser = argparse.ArgumentParser(prog="make upgrade", description="Aktualizacja Hubi: sesje wracają same do swoich rozmów.")
+    parser.add_argument("--now", action="store_true", help="nie czekaj na sesje, które pracują (ich bieżąca praca się urwie)")
+    parser.add_argument("--back", action="store_true", help="wróć do wersji sprzed ostatniej aktualizacji")
+    parser.add_argument("--allow-dirty", action="store_true", help=argparse.SUPPRESS)      # the lab only
+    args = parser.parse_args(argv)
+    if os.getuid() == 0:
+        parser.error("uruchom jako zwykły użytkownik, bez sudo")
+    sys.path.insert(0, str(root))
+    from hubi6 import autostart
+    from hubi6.codex_restart import scope_processes
+    from hubi6.config import Config, private_dir
+    from hubi6.services import App
+    c = Config.load()
+    installed = c.home/".local/lib/hubi6"
+    if not revision(installed):
+        raise SystemExit("Hubi nie jest jeszcze zainstalowane: python3 dist/hubi6/install.py install --as-hubi")
+    work = c.cache_base/"upgrade"
+    private_dir(c.cache_base, create=True)
+    private_dir(work, create=True)
+    if run("systemctl", "--user", "is-active", UNIT+".service").stdout.strip() in ("active", "activating"):
+        raise SystemExit(f"Aktualizacja już trwa; przebieg: {work/'log'}")
+    if args.back:
+        source = work/"previous"
+        if not revision(source):
+            raise SystemExit("Nie ma zapisanej poprzedniej wersji")
+    else:
+        sys.path.insert(0, str(root/"tools"))
+        from build_v6 import build
+        source = build(root)
+        if json.loads((source/"SOURCE.json").read_text())["dirty"] and not args.allow_dirty:
+            raise SystemExit("W katalogu są niezacommitowane zmiany; aktualizuję tylko z czystego kodu")
+    if revision(source) == revision(installed):
+        print(f"Masz już tę wersję ({revision(installed)[:12]})")
+        return 0
+    app = App(c)
+    sessions, _ = present(app)
+    # The unit gives its sessions this PATH: a bare one would leave Codex without node.
+    path = autostart.login_path(c)
+    for name in sorted({c.agents[w.record.kind][0] for w in sessions if w.record.kind in c.agents}|{"tmux", "git"}):
+        if not shutil.which(name, path=path):
+            raise SystemExit(f"Powłoka logowania nie widzi programu {name}: sesje by nie wróciły. Dopisz jego katalog do PATH w ~/.profile")
+    busy = working(app, sessions, scope_processes, own_scope())
+    if busy and not args.now:
+        print("Nic nie zatrzymano. Te sesje mają pracę w toku:")
+        for name, why in busy:
+            print(f"  {name}: {why}")
+        print("Poczekaj, aż skończą, albo dodaj ARGS=--now (ich bieżąca praca się urwie).")
+        return 3
+    # Copies: the checkout may change meanwhile, and "previous" is replaced on success only.
+    shutil.rmtree(work/"next", ignore_errors=True)
+    shutil.copytree(source, work/"next", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(Path(__file__).resolve(), work/"upgrade.py")
+    (work/"log").write_text("")
+    # A detached Python in the unit, not this process: stopping the sessions may end this one.
+    extra = ["--allow-dirty"] if args.allow_dirty else []
+    started = run("systemd-run", "--user", "--collect", "--quiet", "--unit="+UNIT, f"--setenv=PATH={path}", f"--setenv=HOME={c.home}",
+                  f"--property=StandardOutput=append:{work/'log'}", f"--property=StandardError=append:{work/'log'}",
+                  "/usr/bin/env", "python3", "-B", work/"upgrade.py", "--run", work, own_scope(), *(["--now"] if args.now else []), *extra)
+    if started.returncode:
+        raise SystemExit("Nie udało się uruchomić aktualizacji: "+started.stderr.strip())
+    print(f"Aktualizuję {revision(installed)[:12]} → {revision(source)[:12]}, sesji do przywrócenia: {len(sessions)}.")
+    print(f"Sesje zatrzymają się na chwilę i wrócą same. Przebieg: {work/'log'}", flush=True)
+    return follow(work/"log")
+
+
+def follow(log):
+    """Show the unit's log until it ends; harmless when this process is stopped with its session."""
+    seen = 0
+    while True:
+        state = run("systemctl", "--user", "is-active", UNIT+".service").stdout.strip()
+        text = log.read_text()
+        print(text[seen:], end="", flush=True)
+        seen = len(text)
+        if state not in ("active", "activating", "deactivating"):
+            return 0 if text.rstrip().endswith(DONE) else 1
+        time.sleep(1)
+
+
+DONE = "Gotowe."
+
+
+def pause_timers():
+    """Stop the Codex timers that run; a pass under way ends by itself (npm may take 15 min)."""
+    paused = [t for t in TIMERS if run("systemctl", "--user", "is-active", t+".timer").stdout.strip() == "active"]
+    for t in paused:
+        run("systemctl", "--user", "stop", t+".timer")
+    end = time.monotonic()+1100
+    while any(run("systemctl", "--user", "is-active", t+".service").stdout.strip() in ("active", "activating") for t in paused):
+        if time.monotonic() >= end:
+            resume_timers(paused)
+            raise RuntimeError("Codex wciąż się aktualizuje; spróbuj później")
+        time.sleep(1)
+    return paused
+
+
+def resume_timers(paused):
+    for t in paused:
+        if run("systemctl", "--user", "start", t+".timer").returncode:
+            say(f"BŁĄD: timer {t} nie wrócił; włącz go: systemctl --user start {t}.timer")
+
+
+def install(bundle, extra=()):
+    done = run(sys.executable, "-B", Path(bundle)/"install.py", "install", *extra, cwd="/", timeout=300)
+    return "" if done.returncode == 0 else (done.stderr.strip() or f"kod {done.returncode}")
+
+
+def healthy(hubi):
+    """Whether the installed Hubi answers and its runtime is whole (a missing agent is not its fault)."""
+    try:
+        return json.loads(run(hubi, "doctor").stdout).get("runtime_ready") is True
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def start(hubi, sessions):
+    """Start each one; returns those that do not run a moment later."""
+    def missing():
+        listed = json.loads(run(hubi, "list", "--json").stdout or "{}").get("workloads", [])
+        up = {(w["type"], w["repo"], w["instance"]) for w in listed if w["state"] in ("RUNNING", "ATTACHED")}
+        return [s for s in sessions if (s["kind"], s["repo"], s["instance"]) not in up]
+    for s in missing():
+        done = run(hubi, "start", s["kind"], s["repo"], "--instance", s["instance"], *([] if s["kind"] == "terminal" else ["--resume"]), timeout=300)
+        say(f"wróciła: {label(s)}" if done.returncode == 0 else f"BŁĄD: {label(s)}: {done.stderr.strip()}")
+    time.sleep(5)                                     # an agent that cannot run ends right after its start
+    return missing()
+
+
+def replace(work, own, now=False, extra=()):
+    """In the unit: stop, install, start. Returns the exit code.
+
+    own: the scope the command was typed in; its session works on this very command."""
+    sys.path.insert(0, str(work/"next"))
+    from hubi6 import autostart
+    from hubi6.codex_restart import scope_processes
+    from hubi6.config import Config
+    from hubi6.services import App
+    c = Config.load()
+    app = App(c)
+    hubi, installed = c.home/".local/bin/hubi6", c.home/".local/lib/hubi6"
+    paused = pause_timers()
+    try:
+        found, ended = present(app)
+        busy = [] if now else working(app, found, scope_processes, own)
+        if busy:
+            say("Nic nie zatrzymano, w międzyczasie zaczęła się praca: "+"; ".join(f"{n} {why}" for n, why in busy))
+            return 3
+        sessions = [{"kind": w.record.kind, "repo": w.record.repo.path, "instance": w.record.instance} for w in found]
+        kept = work/"kept"
+        shutil.rmtree(kept, ignore_errors=True)
+        shutil.copytree(installed, kept, ignore=shutil.ignore_patterns("__pycache__"))
+        stuck, wanted = [], autostart.load(c)
+        for w in found+ended:
+            done = run(hubi, "stop", w.record.id)
+            if done.returncode:
+                stuck.append(f"{w.record.kind} {w.record.repo.path}: {done.stderr.strip()}")
+            if w in found or w.record.key in wanted:
+                autostart.want(app, w.record)         # a host restart in between brings it back
+        failure = "nie zatrzymały się: "+"; ".join(stuck) if stuck else ""
+        if not failure:
+            say(f"zatrzymano sesji: {len(found)}; instaluję {revision(work/'next')[:12]}")
+            failure = install(work/"next", extra)
+            if not failure and not healthy(hubi):
+                failure = "po instalacji hubi doctor zgłasza błąd"
+            if failure and (revision(installed) != revision(kept) or not healthy(hubi)):
+                again = install(kept, ["--allow-dirty"])
+                say("wróciła poprzednia wersja" if not again else f"BŁĄD: poprzednia wersja też się nie zainstalowała: {again}")
+        down = start(hubi, sessions)
+        if not failure:
+            shutil.rmtree(work/"previous", ignore_errors=True)
+            kept.rename(work/"previous")
+        if failure:
+            say("BŁĄD: nie zaktualizowano: "+failure)
+        if down:
+            say("BŁĄD: nie działają: "+", ".join(label(s) for s in down)+". Uruchom je w menu Hubi (r); powrót do poprzedniej wersji: make upgrade ARGS=--back")
+        if failure or down:
+            return 1
+        say(f"Hubi {revision(installed)[:12]}, sesji z powrotem: {len(sessions)}. {DONE}")
+        return 0
+    finally:
+        resume_timers(paused)
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:2] == ["--run"]:
+            raise SystemExit(replace(Path(sys.argv[2]), sys.argv[3], "--now" in sys.argv[4:], ["--allow-dirty"] if "--allow-dirty" in sys.argv[4:] else []))
+        raise SystemExit(prepare(sys.argv[1:], Path(__file__).resolve().parent.parent))
+    except Exception as e:  # noqa: BLE001 - one line for the person, whatever it was
+        print(f"Aktualizacja Hubi: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        raise SystemExit(2)
