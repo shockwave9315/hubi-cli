@@ -1,6 +1,7 @@
 import shutil
 import sys
 
+from . import autostart
 from .core.model import HubiError, State
 from .config import check_layout
 
@@ -53,7 +54,10 @@ def doctor(app):
     runtime_ready = all(checks.get(k) is True for k in required) and checks["linger"] == "yes" and checks["runtime"] == "OK"
     # One agent is enough, and gh only serves the GitHub list: their absence is said, not a fault.
     checks["optional_missing"] = [name for name in ("agent_codex", "agent_claude", "binary_gh") if not checks.get(name)]
-    warnings = [] if checks.get("agent_codex") or checks.get("agent_claude") else ["agent_codex", "agent_claude"]
+    # An agent whose session is on the list is used here: when it is gone, that is a fault.
+    used = {e["kind"] for e in autostart.load(app.c).values()}
+    warnings = [name for name in ("agent_codex", "agent_claude") if not checks.get(name)
+                and (name[len("agent_"):] in used or not checks.get("agent_codex") and not checks.get("agent_claude"))]
     status = "FAIL" if not runtime_ready else ("WARN" if warnings else "PASS")
     return {"status": status, "ready": status == "PASS", "runtime_ready": runtime_ready,
             "warnings": warnings, "checks": checks}

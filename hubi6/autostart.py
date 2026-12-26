@@ -263,11 +263,11 @@ def switch(app, on, *, run=subprocess.run, path=None):
         path = login_path(c, run) if path is None else path
         hubi = shutil.which("hubi6", path=path) or shutil.which("hubi", path=path)
         if not hubi:
-            raise HubiError("Program unavailable: hubi6")
+            raise HubiError("Program not on the login shell PATH: hubi6")
         used = {e["kind"] for e in load(c).values()}
         for kind, argv in c.agents.items():
             if not shutil.which(argv[0], path=path) and (kind in used or shutil.which(argv[0])):
-                raise HubiError(f"Program unavailable: {argv[0]}")
+                raise HubiError(f"Program not on the login shell PATH: {argv[0]}")
         unit.parent.mkdir(parents=True, exist_ok=True)
         unit.write_text(unit_text(hubi, c.home))
         run(["systemctl", "--user", "daemon-reload"], check=True)
