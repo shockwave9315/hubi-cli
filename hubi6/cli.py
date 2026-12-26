@@ -9,7 +9,7 @@ import subprocess
 import sys
 import traceback
 
-from . import __version__, autostart
+from . import __version__, autostart, restore_wait
 from .config import Config
 from .core.model import HubiError, State, Unavailable, display
 from .i18n import DEFAULT_INSTANCE, DEFAULT_NAME, HEALTH_PL, RUNTIME_PL, STATE_PL, instance_of, name_pl, pl, plural
@@ -172,6 +172,16 @@ def restore(app, args):
     print(restore_line(app))
     for e in autostart.load(app.c).values():
         print(f"  {e['kind']}/{name_pl(e['instance'])}  {display(e['repo'])}")
+    try:
+        settings = restore_wait.load(app.c)
+    except HubiError as e:
+        print(f"Czekanie na usługi wyłączone: {display(str(e))}", file=sys.stderr)
+        return 1
+    if settings.urls:
+        print(f"Sesje Claude poczekają na {restore_wait.names(settings.urls)}, najwyżej {settings.limit:g} s")
+    line = restore_wait.summary(app.c)
+    if line:
+        print("Claude: "+line[1])
     return 0
 
 
@@ -249,6 +259,9 @@ def execute(args):
             line = update_summary(read_state(app.c))
             if line:
                 print("Codex: "+line[1])
+            line = restore_wait.summary(app.c)
+            if line:
+                print("Claude: "+line[1])
             print(restore_line(app))
             for issue in s.issues:
                 print(pl(display(issue)), file=sys.stderr)

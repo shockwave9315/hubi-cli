@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import time
 
+from . import restore_wait
 from .core.model import HubiError, State, key_id
 
 UNIT = "hubi6-restore"
@@ -110,22 +111,55 @@ def prune(app, snapshot, *, stopping=shutting_down):
         forget(app, ended, stopping=stopping)
 
 
-def restore(app, *, wait=60, pause=1.0, sleep=time.sleep, say=print, stopping=shutting_down):
-    """Start every wanted session that is not running. Returns (started, failed)."""
+def runtime(app, wait, sleep):
     end = time.monotonic()+wait
     while True:                                  # at boot the tmux runtime may still be starting
         try:
             snapshot = app.runtime_snapshot()
             app.anchored(snapshot)
-            break
+            return snapshot
         except HubiError:
             if time.monotonic() >= end:
                 raise
             sleep(2)
+
+
+def line(text):
+    print(text, flush=True)                      # the journal shows it now, not when the unit ends
+
+
+def restore(app, *, wait=60, pause=1.0, sleep=time.sleep, say=line, stopping=shutting_down, services=restore_wait.wait):
+    """Start every wanted session that is not running. Returns (started, failed).
+
+    With addresses in restore.toml the Claude sessions come last, once those
+    services answer (restore_wait). Codex and terminals never wait for them."""
+    snapshot = runtime(app, wait, sleep)
     prune(app, snapshot, stopping=stopping)
-    states = {w.record.key: w.state for w in snapshot.workloads}
+    try:
+        settings = restore_wait.load(app.c)
+    except HubiError as e:
+        settings = restore_wait.Settings()
+        say(f"BŁĄD: {e}; nie czekam na żadną usługę")
     started, failed = [], []
+    if settings.urls:
+        start_missing(app, snapshot, lambda kind: kind != "claude", started, failed, pause, sleep, say, stopping)
+        live = {w.record.key for w in snapshot.workloads if w.state in LIVE}
+        if any(e["kind"] == "claude" and key not in live for key, e in load(app.c).items()):
+            services(app.c, settings, sleep=sleep, say=say)
+        # Minutes may have passed: the owner may have started or stopped something meanwhile.
+        snapshot = runtime(app, wait, sleep)
+        start_missing(app, snapshot, lambda kind: kind == "claude", started, failed, pause, sleep, say, stopping)
+    else:
+        start_missing(app, snapshot, lambda kind: True, started, failed, pause, sleep, say, stopping)
+    report_asking(app, started, sleep=sleep, say=say)
+    return started, failed
+
+
+def start_missing(app, snapshot, wanted, started, failed, pause, sleep, say, stopping):
+    states = {w.record.key: w.state for w in snapshot.workloads}
     for key, e in load(app.c).items():
+        if not wanted(e["kind"]):
+            continue
         label = f"{e['kind']} {e['repo']} {e['instance']}"
         if key != key_id(e["kind"], e["repo"], e["instance"]):
             continue                              # not written by Hubi; never acted on
@@ -143,8 +177,6 @@ def restore(app, *, wait=60, pause=1.0, sleep=time.sleep, say=print, stopping=sh
             failed.append(key)
             say(f"BŁĄD {label}: {err}")
         sleep(pause)
-    report_asking(app, started, sleep=sleep, say=say)
-    return started, failed
 
 
 def report_asking(app, started, *, wait=30, sleep=time.sleep, say=print):

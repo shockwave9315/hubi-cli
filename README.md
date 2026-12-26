@@ -337,6 +337,25 @@ usługa wypisuje jako „czeka na Twój wybór”; tak samo `hubi list`. Claude 
 rozmowy, ale sam nie kontynuuje przerwanej pracy: dostaje ją od właściciela
 albo od mastera.
 
+Claude łączy się z serwerami MCP tylko na starcie, a po błędzie 404 nie próbuje
+ponownie. Gdy taka usługa (np. Home Assistant na tym samym hoście) wstaje wolniej
+niż sesje, podaj jej adres w osobnym pliku `~/.config/hubi6/restore.toml`:
+
+```toml
+wait_for = ["http://192.168.1.10:8123/api/mcp"]
+limit = 180    # najdłuższe czekanie w sekundach, domyślnie 180
+settle = 30    # tyle sekund adres ma odpowiadać bez przerwy, domyślnie 30
+```
+
+Po restarcie hosta Codex i terminale wracają od razu, a sesje Claude dopiero, gdy
+wszystkie adresy odpowiadają, najpóźniej po limicie. Hubi wysyła samo GET, bez
+tokenu i z pominięciem proxy: brak połączenia, 404 i 5xx znaczą „jeszcze nie”,
+każda inna odpowiedź (też 401 i 405) „gotowe”. Gdy musiał czekać, adres ma
+odpowiadać jeszcze przez `settle`: Home Assistant udostępnia go, zanim wczyta
+integracje, które dają narzędzia. Czekanie i usługę, która nie wstała, widać w
+menu i w `hubi list`. Bez pliku nic się nie zmienia; z błędem w pliku Hubi nie
+czeka, a `hubi restore` podaje powód. Sesję Claude można w tym czasie uruchomić ręcznie.
+
 ### Sesje rozmawiają ze sobą po nazwie (`hubi send`)
 
 Sesję wskazuje się nazwą: rodzaj, repozytorium i nazwa sesji, np. `claude praca`
@@ -542,10 +561,10 @@ hubi codex-update timer off
   Hubi próbuje aktualizacji znowu, a o sesji daje znać.
 - Zlecenie przerwane w połowie zostaje otwarte do 3 dni i przez ten czas
   wstrzymuje aktualizację. Powód widać w menu.
-  `hubi send codex` czeka, aż aktualizacja się skończy.
 - Start Codexa z Hubi czeka, aż trwająca instalacja się skończy (najwyżej
   15 min), i mówi „Trwa aktualizacja Codexa, czekam”. Codex uruchomiony ręcznie
   poza Hubi widać tylko w sprawdzeniu procesów kilka sekund przed instalacją.
+  `hubi send codex` też czeka, aż aktualizacja się skończy.
 - Po instalacji Hubi sprawdza wersję, flagi, z którymi uruchamia Codexa
   (`--help`), i to, czy binarka nadal zna `check_for_update_on_startup`. Przy
   błędzie (także przekroczonym czasie npm) wraca do poprzedniej wersji, a

@@ -165,6 +165,8 @@ class RenderTests(unittest.TestCase):
             "main-update": menu.frame_main(replace(view, guard=guard_status(), codex_update=(
                 "bad", "Codex może NIE DZIAŁAĆ: 0.180.0 rejected; going back to 0.178.0 failed. Napraw: npm install -g @openai/codex@0.178.0")),
                 menu.Ui(), width, height, g),
+            "main-restore": menu.frame_main(replace(view, guard=guard_status(), codex_update=("ok", "zaktualizowany"), restore_wait=(
+                "warn", "sesje czekają po restarcie na 192.168.1.10:8123, najwyżej do 19:53")), menu.Ui(), width, height, g),
         }
 
     def test_no_frame_wraps_or_overflows_at_any_size(self):
@@ -197,6 +199,12 @@ class RenderTests(unittest.TestCase):
         for english in ("RUNNING", "ATTACHED", "EXITED", "Choice", "workloads", "back", "primary"):
             self.assertNotIn(english, text)
         self.assertNotIn("Claude Code", text)        # a generic agent title is noise, not information
+
+    def test_claude_line_while_it_waits_after_a_restart(self):
+        frames = self.frames(100, 30)
+        text = "\n".join(menu.render(frames["main-restore"], menu.Theme(False), 100))
+        self.assertLess(text.index("CODEX"), text.index("na 192.168.1.10:8123"))
+        self.assertLess(text.index("czekają po restarcie"), text.index("REPOZYTORIA"))
 
     def test_codex_update_line_only_when_there_is_something_to_say(self):
         frames = self.frames(100, 30)

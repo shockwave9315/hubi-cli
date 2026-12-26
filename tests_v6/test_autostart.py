@@ -13,6 +13,7 @@ class FakeConfig:
     def __init__(self, base):
         self.state_base = base/"state"
         self.home = base/"home"
+        self.config_base = base/"config"
         self.agents = {"claude": ["claude"], "codex": ["codex"], "terminal": ["bash"]}
 
     def prepare(self):
@@ -54,7 +55,7 @@ class FakeApp:
         return SimpleNamespace(id=f"id-{instance}")
 
 
-class Wanted(unittest.TestCase):
+class WantedBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
@@ -70,6 +71,8 @@ class Wanted(unittest.TestCase):
         autostart.want(self.app, r)
         return r
 
+
+class Wanted(WantedBase):
     def test_start_adds_stop_forgets(self):
         a, b = self.add("claude", "master"), self.add("codex", "primary")
         self.assertEqual(set(autostart.load(self.app.c)), {a.key, b.key})
@@ -167,6 +170,60 @@ class Wanted(unittest.TestCase):
         self.app.down = 10**6
         with self.assertRaises(HubiError):
             autostart.restore(self.app, wait=0, pause=0, sleep=lambda _: None, say=lambda _: None, stopping=lambda: False)
+
+
+class WaitForServices(WantedBase):
+    """restore.toml: Claude comes back once its services answer; the rest at once."""
+    def restore(self, services, **kw):
+        self.said = []
+        return autostart.restore(self.app, pause=0, sleep=lambda _: None, say=self.said.append, stopping=lambda: False, services=services, **kw)
+
+    def configure(self, text='wait_for = ["http://192.168.1.10:8123/api/mcp"]\nlimit = 90\n'):
+        self.app.c.config_base.mkdir(exist_ok=True)
+        (self.app.c.config_base/"restore.toml").write_text(text)
+
+    def test_codex_and_terminals_first_then_one_wait_then_claude(self):
+        self.configure()
+        self.add("claude", "a"), self.add("codex", "x"), self.add("claude", "b"), self.add("terminal", "t")
+        waits = []
+        def services(c, settings, **kw):
+            waits.append((settings.urls, settings.limit, [i for _, _, i, _ in self.app.started]))
+            return settings.urls                        # it never answered: Claude comes back all the same
+        started, failed = self.restore(services)
+        self.assertEqual(waits, [(["http://192.168.1.10:8123/api/mcp"], 90, ["x", "t"])])
+        self.assertEqual([i for _, _, i, _ in self.app.started], ["x", "t", "a", "b"])
+        self.assertEqual((len(started), failed), (4, []))
+
+    def test_without_the_file_nothing_waits_and_the_order_stays(self):
+        self.add("claude", "a"), self.add("codex", "x"), self.add("claude", "b")
+        self.restore(lambda *a, **k: self.fail("waited"))
+        self.assertEqual([i for _, _, i, _ in self.app.started], ["a", "x", "b"])
+
+    def test_no_wait_when_no_claude_session_is_missing(self):
+        self.configure()
+        a = self.add("claude", "a")
+        self.add("codex", "x")
+        self.app.workloads = [SimpleNamespace(record=a, state=State.RUNNING)]
+        self.restore(lambda *a, **k: self.fail("waited"))
+        self.assertEqual([i for _, _, i, _ in self.app.started], ["x"])
+
+    def test_what_the_owner_did_during_the_wait_counts(self):
+        self.configure()
+        a, b = self.add("claude", "a"), self.add("claude", "b")
+        self.add("claude", "c")
+        def services(*args, **kw):
+            self.app.workloads = [SimpleNamespace(record=a, state=State.ATTACHED, says=["idle"])]      # started by hand
+            autostart.forget(self.app, [b.key], stopping=lambda: False)                 # not wanted any more
+            return []
+        self.restore(services)
+        self.assertEqual([i for _, _, i, _ in self.app.started], ["c"])
+
+    def test_a_wrong_file_never_holds_the_sessions_back(self):
+        self.configure("wait_for = 7\n")
+        self.add("claude", "a")
+        started, failed = self.restore(lambda *a, **k: self.fail("waited"))
+        self.assertEqual((len(started), failed), (1, []))
+        self.assertIn("nie czekam na żadną usługę", self.said[0])
 
 
 class Asking(unittest.TestCase):
