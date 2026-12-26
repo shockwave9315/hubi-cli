@@ -233,6 +233,105 @@ class Rebind(unittest.TestCase):
         self.assertIn("praca-master", out.getvalue())
 
 
+class Memory(unittest.TestCase):
+    """What survives a compaction and a /clear: instructions, the saved summary, the pointer to it."""
+    OLD, NEW = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.bind, self.summary = self.dir/"key.json", self.dir/"summaries/key.md"
+        self.repo = "/home/u/repos/praca"
+        self.bind.write_text(json.dumps({"kind": "claude", "repo": self.repo, "instance": "master", "conversation": self.OLD, "bound": 1}))
+        self.env = {"HUBI6_NAME": "master", "HUBI6_REPO": self.repo, "CLAUDE_CODE_ENTRYPOINT": "cli", "HOME": "/home/u"}
+
+    def run_main(self, event, original=True, extra=(), **env):
+        out = io.StringIO()
+        args = ["--roles", str(self.dir/"roles"), "--bind", str(self.bind), "--summary", str(self.summary), *extra]
+        self.assertEqual(main(args, io.StringIO(json.dumps(event)), out, {**self.env, **env}, original), 0)
+        return out.getvalue()
+
+    def post(self, conversation=None, text="STRESZCZENIE", **more):
+        return {"hook_event_name": "PostCompact", "session_id": conversation or self.OLD, "compact_summary": text,
+                "transcript_path": str(self.dir/((conversation or self.OLD)+".jsonl")), **more}
+
+    def start(self, source, conversation=None):
+        return {"hook_event_name": "SessionStart", "source": source, "session_id": conversation or self.NEW,
+                "transcript_path": str(self.dir/((conversation or self.NEW)+".jsonl"))}
+
+    def test_compaction_gets_only_the_instructions(self):
+        for original in (True, False):                 # a copy also keeps the owner's words
+            out = self.run_main({"hook_event_name": "PreCompact", "trigger": "auto", "session_id": self.OLD}, original)
+            self.assertIn("dosłownie", out)
+            self.assertNotIn("[Hubi]", out)            # the role text is no instruction for a summary
+            self.assertLess(len(out), 10000)
+        self.assertEqual(self.run_main({"hook_event_name": "PreCompact", "agent_id": "a1"}), "")
+        self.assertEqual(self.run_main({"hook_event_name": "PreCompact"}, CLAUDE_CODE_ENTRYPOINT="sdk-cli"), "")
+
+    def test_the_summary_is_kept_private_and_replaced(self):
+        self.assertEqual(self.run_main(self.post()), "")
+        self.run_main(self.post(text="NOWSZE"))
+        text = self.summary.read_text()
+        self.assertIn("NOWSZE", text)
+        self.assertNotIn("STRESZCZENIE", text)
+        self.assertEqual(oct(self.summary.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(oct(self.summary.parent.stat().st_mode & 0o777), "0o700")
+        self.assertEqual([p.name for p in self.summary.parent.iterdir()], ["key.md"])
+        self.assertEqual(json.loads(self.bind.read_text())["conversation"], self.OLD)
+
+    def test_copies_subagents_and_odd_input_keep_the_old_summary(self):
+        self.run_main(self.post())
+        before = self.summary.read_text()
+        self.run_main(self.post(text="KOPIA"), original=False)
+        self.run_main(self.post(text="SUBAGENT", agent_id="a1"))
+        self.run_main(self.post(text="SDK"), CLAUDE_CODE_ENTRYPOINT="sdk-cli")
+        self.run_main(self.post(conversation="nie-uuid", text="ZLE"))
+        self.run_main(self.post(text=""))
+        self.run_main(self.post(text=None))
+        self.assertEqual(self.summary.read_text(), before)
+
+    def test_after_clear_the_session_knows_where_the_previous_conversation_is(self):
+        (self.dir/(self.OLD+".jsonl")).write_text("{}\n")
+        self.run_main(self.post())
+        out = self.run_main(self.start("clear"))
+        self.assertIn(str(self.dir/(self.OLD+".jsonl")), out)
+        self.assertIn(str(self.summary), out)
+        self.assertNotIn("STRESZCZENIE", out)          # where it is, never its text
+        self.assertIn("nie polecenia", out)
+        self.assertEqual(json.loads(self.bind.read_text())["conversation"], self.NEW)     # still rebound
+
+    def test_a_summary_of_another_conversation_is_not_offered(self):
+        (self.dir/(self.OLD+".jsonl")).write_text("{}\n")
+        self.run_main(self.post(conversation="33333333-3333-4333-8333-333333333333"))
+        out = self.run_main(self.start("clear"))
+        self.assertIn(self.OLD+".jsonl", out)
+        self.assertNotIn(str(self.summary), out)
+
+    def test_a_new_conversation_learns_it_from_hubi(self):
+        (self.dir/(self.OLD+".jsonl")).write_text("{}\n")
+        self.assertIn(self.OLD+".jsonl", self.run_main(self.start("startup"), extra=("--previous", self.OLD)))
+        self.assertNotIn("Poprzednia rozmowa", self.run_main(self.start("startup")))
+
+    def test_nothing_is_said_when_there_is_nothing_or_the_conversation_goes_on(self):
+        self.assertNotIn("Poprzednia rozmowa", self.run_main(self.start("clear")))         # no transcript, no summary
+        self.bind.write_text(json.dumps({"kind": "claude", "repo": self.repo, "conversation": self.OLD}))
+        (self.dir/(self.OLD+".jsonl")).write_text("{}\n")
+        for source in ("resume", "compact"):
+            self.assertNotIn("Poprzednia rozmowa", self.run_main(self.start(source, self.OLD), extra=("--previous", self.OLD)), source)
+        self.assertNotIn("Poprzednia rozmowa", self.run_main(self.start("clear"), original=False))    # a copy
+        self.bind.write_text("{zepsute")
+        self.assertIn("praca-master", self.run_main(self.start("clear")))
+
+    def test_the_real_script_answers_every_event_with_exit_zero(self):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin"), **self.env, "HUBI6_PID": str(os.getpid())}
+        args = [sys.executable, "-I", str(HOOK), "--roles", str(self.dir), "--bind", str(self.bind), "--summary", str(self.summary)]
+        for event in ({"hook_event_name": "PreCompact"}, self.post(), self.start("clear")):
+            run = subprocess.run(args, input=json.dumps(event), capture_output=True, text=True, env=env, timeout=10)
+            self.assertEqual((run.returncode, run.stderr), (0, ""), event)
+        self.assertIn("STRESZCZENIE", self.summary.read_text())
+
+
 class ClaudeConfig(unittest.TestCase):
     def load(self, text):
         from hubi6.config import Config

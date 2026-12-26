@@ -9,7 +9,7 @@ import subprocess
 import sys
 import traceback
 
-from . import __version__, autostart, restore_wait
+from . import __version__, autostart, light, restore_wait
 from .config import Config
 from .core.model import HubiError, State, Unavailable, display
 from .i18n import DEFAULT_INSTANCE, DEFAULT_NAME, HEALTH_PL, RUNTIME_PL, STATE_PL, instance_of, name_pl, pl, plural
@@ -262,6 +262,9 @@ def execute(args):
             line = restore_wait.summary(app.c)
             if line:
                 print("Claude: "+line[1])
+            line = light.summary(app.c.config_base)
+            if line:
+                print(line)
             print(restore_line(app))
             for issue in s.issues:
                 print(pl(display(issue)), file=sys.stderr)

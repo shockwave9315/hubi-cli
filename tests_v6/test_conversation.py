@@ -449,7 +449,13 @@ class ConversationRuntimeTests(unittest.TestCase):
         command = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         self.assertIn(" -I ", command)
         key = key_id("claude", str(self.path), "master")
-        self.assertTrue(command.endswith(f"role_hook.py --roles {roles.parent} --bind {self.app.c.conversations/(key+'.json')}"), command)
+        self.assertTrue(command.endswith(f"role_hook.py --roles {roles.parent} --bind {self.app.c.conversations/(key+'.json')}"
+                                         f" --summary {self.app.c.state_base/'summaries'/(key+'.md')}"), command)
+        for event in ("PreCompact", "PostCompact"):
+            self.assertEqual(settings["hooks"][event], settings["hooks"]["SessionStart"], event)
+        # Light settings travel with the hooks; this repository has no Flutter.
+        self.assertEqual((settings["autoCompactWindow"], settings["precomputeCompactionEnabled"]), (280000, False))
+        self.assertEqual(settings["enabledPlugins"], {"dart-flutter@dart-flutter": False})
         self.assertNotIn("--remote-control", args)
         self.assertLess(args.index("--settings"), args.index("--session-id"))
         self.assertEqual(args[-2], "--session-id")
@@ -464,6 +470,16 @@ class ConversationRuntimeTests(unittest.TestCase):
                              env={**env, "CLAUDE_CODE_ENTRYPOINT": "cli"}, check=True).stdout
         self.assertIn("kopią", out)
         self.assertNotIn("KARTA MASTERA", out)
+
+    def test_a_new_conversation_is_told_which_one_was_before_it(self):
+        first, _ = self.run_agent()
+        second, _ = self.run_agent()
+        command = lambda args: json.loads(args[args.index("--settings")+1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        self.assertNotIn("--previous", command(first))
+        self.assertTrue(command(second).endswith("--previous "+first[-1]), command(second))
+        (self.projects/(second[-1]+".jsonl")).write_text("{}\n")
+        back, _ = self.run_agent(resume=True)
+        self.assertNotIn("--previous", command(back))      # the same conversation goes on
 
     def test_resume_renames_to_the_hubi_name(self):
         first, _ = self.run_agent()
@@ -512,10 +528,14 @@ class ConversationRuntimeTests(unittest.TestCase):
             self.app = App(Config.load())
             args, _ = self.run_agent(instance="rc")
             self.assertNotIn("--name", args)
+            self.assertNotIn("hooks", json.loads(args[args.index("--settings")+1]))
+            (conf.parent/"lekko.toml").write_text("enabled = false\n")
+            args, _ = self.run_agent(instance="rc")
             self.assertNotIn("--settings", args)
             self.assertEqual(args[args.index("--remote-control")+1], self.path.name+"-rc")
         finally:
             conf.write_text(saved)
+            (conf.parent/"lekko.toml").unlink(missing_ok=True)
             self.app = App(Config.load())
 
     def test_sessions_come_back_after_a_host_restart_each_in_its_conversation(self):

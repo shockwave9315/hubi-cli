@@ -233,9 +233,39 @@ Plik karty zmieniony w trakcie pracy działa od następnego `/clear`.
 Nazwa i hook przeżywają restart Claude w miejscu (aktualizacja `/restart`):
 `--settings` zostaje w jego poleceniu, a nazwa w transkrypcie.
 
+Ten sam hook pilnuje pamięci sesji:
+
+- Przed kompakcją (streszczeniem długiej rozmowy) podaje Claude, co musi
+  zostać: słowa właściciela dosłownie, otwarte sprawy, co sprawdzone, ważne
+  miejsca w plikach, własne pomyłki.
+- Po kompakcji zapisuje streszczenie w
+  `~/.local/state/hubi6/summaries/` (tylko dla właściciela konta).
+- Po `/clear` i w nowej rozmowie podaje jednym zdaniem, gdzie jest poprzednia
+  rozmowa i jej ostatnie streszczenie. Samo niczego nie wczytuje.
+
 Nie przełączaj w oknie sesji na inną rozmowę z listy `/resume`: Claude może
 wtedy przyjąć nazwę tamtej rozmowy, a hook dalej poda nazwę z Hubi. Inną
 rozmowę otwieraj osobną sesją Hubi, a do swojej wracaj przez `r` w Hubi.
+
+### Lekkie sesje: mniej limitu na czytanie tego samego
+
+Claude wysyła przy każdym kroku całą rozmowę, więc długa rozmowa zużywa limit
+nawet przy drobnym pytaniu. Hubi podaje każdej swojej sesji Claude oszczędne
+ustawienia (przez `--settings`, globalne ustawienia Claude zostają nietknięte).
+Działają od następnego startu sesji. Zmienia je opcjonalny plik
+`~/.config/hubi6/lekko.toml`:
+
+| Klucz | Domyślnie | Znaczenie |
+|---|---|---|
+| `enabled` | `true` | `false` wyłącza wszystko poniżej |
+| `window` | `280000` | rozmowa jest streszczana ok. 33 tys. tokenów przed tym progiem (bez Hubi: ok. 367 tys.) |
+| `background_summary` | `false` | `true` = streszczenie pisane z wyprzedzeniem: bez czekania, ale po nim zostaje ok. 106 zamiast 62 tys. tokenów |
+| `descriptions` | `100` | ile znaków opisu każdego skilla widzi Claude; wszystkie skille działają dalej |
+| `connectors` | `false` | `true` = łączniki z claude.ai (Docs, Fleets, Gmail, Kalendarz, Dysk); pamięć, artefakty i Home Assistant działają bez nich |
+| `[plugins]` | `"dart-flutter@dart-flutter" = "pubspec.yaml"` | wtyczka działa tylko w repo z tym plikiem (w głównym katalogu albo poziom niżej) |
+
+Błąd w tym pliku nie blokuje startu: działają wartości domyślne, a `hubi list`
+pokazuje, co poprawić. Ile zajmuje rozmowa, pokazuje w sesji `/context`.
 
 ### Codex rusza sam po limicie
 

@@ -33,7 +33,8 @@ hook = {}
 if "--settings" in sys.argv:
     # Like Claude: run each SessionStart hook through a shell, as a child of this process.
     import subprocess
-    command = json.loads(sys.argv[sys.argv.index("--settings")+1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    hooks = json.loads(sys.argv[sys.argv.index("--settings")+1]).get("hooks")
+    command = hooks["SessionStart"][0]["hooks"][0]["command"] if hooks else "true"
     for source in ("startup", "compact"):
         hook[source] = subprocess.run(["/bin/sh", "-c", command], input=json.dumps({"source": source}), capture_output=True,
                                       text=True, env={**os.environ, "CLAUDE_CODE_ENTRYPOINT": "cli"}, timeout=20).stdout
