@@ -42,7 +42,7 @@ LARGEST = 300 << 20                                    # the archive is about 60
 SPACE = 2 << 30                                        # program 213 MB, index about as large as the transcripts' text
 SPOT = re.compile(r"((?:[a-z]+:)?[0-9A-Za-z][0-9A-Za-z_.-]*)(?::(\d+))?")
 # Hubi and other sessions type into a session too, and its transcript records that as the user's words.
-RELAYED = re.compile(r"\A\s*(?:Tu |\[Hubi|\[podmiana Hubi)|\[Hubi, (?:zlecenie|odpowiedź)|\(wiadomość automatyczna|<cross-session-message|\[Cross-session")
+RELAYED = re.compile(r"\A\s*(?:<pasted_content[^>]*>\s*)?(?:Tu |Od mastera|Od (?:claude|codex)|\[Hubi|\[podmiana Hubi)|\[Hubi, (?:zlecenie|odpowiedź)|\(wiadomość automatyczna|<cross-session-message|\[Cross-session")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
