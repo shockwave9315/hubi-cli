@@ -349,7 +349,7 @@ def execute(args):
     elif args.command == "usage":
         from . import usage
         if not 1 <= args.days <= 3650:
-            raise HubiError("--days to liczba od 1 do 3650")
+            raise HubiError(f"Days must be a whole number 1-3650: {args.days}")
         usage.run(app.c, args.days, args.json)
     elif args.command == "github":
         from .github import GitHub

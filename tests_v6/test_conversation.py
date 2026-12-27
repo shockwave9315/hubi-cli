@@ -467,6 +467,7 @@ class ConversationRuntimeTests(unittest.TestCase):
         key = key_id("claude", str(self.path), "master")
         self.assertTrue(command.endswith(f"role_hook.py --roles {roles.parent} --bind {self.app.c.conversations/(key+'.json')}"
                                          f" --summary {self.app.c.state_base/'summaries'/(key+'.md')}"), command)
+        self.assertNotIn("--model", args)
         self.assertEqual(settings["hooks"]["PostCompact"], settings["hooks"]["SessionStart"])
         self.assertEqual(settings["hooks"]["PreCompact"][0]["hooks"][0]["command"], command+" || :")
         # Light settings travel with the hooks; this repository has no Flutter.

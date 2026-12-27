@@ -51,10 +51,25 @@ class Light(unittest.TestCase):
         self.write("enabled = false\n")
         self.assertEqual(self.settings(), {})
 
+    def flags(self, name):
+        return light.flags(self.conf, name)
+
+    def test_model_and_effort_are_the_owners_own_unless_the_file_says(self):
+        self.assertEqual(self.flags("praca-rev"), [])
+        self.write('effort = "medium"\n[sessions."*-rev"]\nmodel = "sonnet"\n[sessions."tv-rev"]\neffort = "low"\n')
+        self.assertEqual(self.flags("praca-master"), ["--effort", "medium"])
+        self.assertEqual(self.flags("praca-rev"), ["--model", "sonnet", "--effort", "medium"])
+        self.assertEqual(self.flags("tv-rev"), ["--model", "sonnet", "--effort", "low"])
+        self.write('effort = "medium"\n[sessions."*-rev"]\neffort = ""\n')
+        self.assertEqual(self.flags("tv-rev"), [])                       # back to the owner's /effort
+        self.write('enabled = false\nmodel = "sonnet"\n')
+        self.assertEqual(self.flags("tv-rev"), [])
+
     def test_a_wrong_file_never_stops_a_start_and_is_shown(self):
         good = self.settings()
         for text in ("window = ", "window = 50000", 'window = "duże"', "window = true", "descriptions = 0", "enabled = 1",
-                     "okno = 5", "plugins = 3", '[plugins]\n"a@b" = "x/y"', '[plugins]\n"a@b" = 1'):
+                     "okno = 5", "plugins = 3", 'effort = "turbo"', 'model = "--x"', "model = 3", "sessions = 1", '[sessions]\na = 1',
+                     '[sessions.a]\nwindow = 1', '[sessions.a]\neffort = "x"', '[plugins]\n"a@b" = "x/y"', '[plugins]\n"a@b" = 1'):
             self.write(text)
             self.assertEqual(self.settings(), good, text)
             self.assertIn("lekko.toml", light.summary(self.conf), text)
