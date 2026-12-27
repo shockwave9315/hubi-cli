@@ -46,7 +46,8 @@ hubi6 stop FULL_WORKLOAD_ID --generation GENERATION
 python3 dist/hubi6/install.py uninstall
 ```
 
-Uninstall disables only `hubi6-tmux.service`, removes its installed bundle,
+Uninstall refuses while a Codex update runs. It disables `hubi6-tmux.service`, the
+restore unit and the Codex timers Hubi wrote, and removes its installed bundle,
 managed launcher, configuration, private state/cache/runtime and lock/temp
 files. It restores the saved v5 launcher if it still owns the hubi alias.
 Workspace UUIDs in readable repos under the configured repo root are removed;

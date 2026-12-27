@@ -16,7 +16,8 @@ unknown keys in config.toml, and a rollback would break on it.
   follows the PreCompact instructions (role_hook) is not documented.
 - descriptions: how many characters of each skill's description Claude sees.
   Every skill stays and works.
-- connectors: the claude.ai connectors (Docs, Fleets, Gmail, Calendar, Drive).
+- connectors: false turns off the claude.ai connectors (Docs, Fleets, Gmail,
+  Calendar, Drive). They stay on by default: whoever uses them must not lose them.
   Memory, artifacts and the owner's own MCP servers are not connectors.
 - plugins: a plugin that loads only in a repository with the given file.
 """
@@ -24,7 +25,7 @@ from pathlib import Path
 import tomllib
 
 NAME = "lekko.toml"
-DEFAULTS = {"enabled": True, "window": 280_000, "background_summary": False, "descriptions": 100, "connectors": False,
+DEFAULTS = {"enabled": True, "window": 280_000, "background_summary": False, "descriptions": 100, "connectors": True,
             "plugins": {"dart-flutter@dart-flutter": "pubspec.yaml"}}
 SMALLEST = 100_000                                     # Claude Code takes no smaller window
 

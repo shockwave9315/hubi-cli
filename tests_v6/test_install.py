@@ -110,8 +110,12 @@ class InstallTests(unittest.TestCase):
         installed=False
         def run(*args):
             return subprocess.run(list(args),cwd='/',env=dict(os.environ,PYTHONPATH=''),capture_output=True,text=True)
+        config=Path.home()/'.config/hubi6'
+        config.mkdir(parents=True,exist_ok=True);config.chmod(0o755) # made by hand before the install
         try:
             result=run(*args);self.assertEqual(result.returncode,0,result.stderr);installed=True
+            self.assertEqual(config.stat().st_mode&0o777,0o700)
+            self.assertEqual('nie ma jeszcze w PATH' in result.stdout,str(bin_dir) not in os.environ['PATH'].split(':'))
             self.assertEqual(fallback.read_bytes(),backup) # symlink target must never be overwritten
             wait_for(lambda:app.runtime_snapshot().runtime_health=='OK')
             result=run(str(bin_dir/'hubi'),'--version')
@@ -129,7 +133,7 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(len(json.loads(result.stdout)['workloads']),3)
             result=run('python3',str(bundle/'install.py'),'uninstall')
             self.assertEqual(result.returncode,2)
-            self.assertIn('Stop all v6 scopes',result.stderr)
+            self.assertIn('zatrzymaj wszystkie sesje',result.stderr)
             for identity in records:
                 result=run(str(bin_dir/'hubi6'),'inspect',identity)
                 self.assertEqual(result.returncode,0,result.stderr)
@@ -140,8 +144,27 @@ class InstallTests(unittest.TestCase):
                 finally:client.close()
                 result=run(str(bin_dir/'hubi6'),'stop',identity)
                 self.assertEqual(result.returncode,0,result.stderr)
+            # A timer left behind would call the removed program every minute.
+            units=Path.home()/'.config/systemd/user';timer=units/'hubi6-codex-resume.timer'
+            (units/'hubi6-codex-resume.service').write_text('[Service]\nType=oneshot\nExecStart=/bin/true\n')
+            timer.write_text('[Timer]\nOnActiveSec=1h\n[Install]\nWantedBy=timers.target\n')
+            run('systemctl','--user','daemon-reload')
+            self.assertEqual(run('systemctl','--user','enable','--now',timer.name).returncode,0)
+            config.chmod(0o755)
+            # A Codex update under way: refused, and nothing is touched. Cutting npm short would leave no Codex.
+            update=units/'hubi6-codex-update.service'
+            update.write_text('[Service]\nType=oneshot\nExecStart=/bin/sleep 300\n')
+            run('systemctl','--user','daemon-reload');run('systemctl','--user','start','--no-block',update.name)
+            result=run('python3',str(bundle/'install.py'),'uninstall')
+            self.assertNotEqual(result.returncode,0);self.assertIn('trwa aktualizacja Codexa',result.stderr)
+            self.assertEqual(run('systemctl','--user','is-active',update.name).stdout.strip(),'activating')
+            self.assertEqual(run('systemctl','--user','is-active',timer.name).stdout.strip(),'active')
+            self.assertFalse(json.loads((Path.home()/'.local/share/hubi6/install.json').read_text()).get('uninstalling'))
+            run('systemctl','--user','stop',update.name)
             result=run('python3',str(bundle/'install.py'),'uninstall')
             self.assertEqual(result.returncode,0,result.stderr);installed=False
+            self.assertFalse(list(units.glob('hubi6-*')))
+            self.assertNotEqual(run('systemctl','--user','is-active',timer.name).stdout.strip(),'active')
             self.assertEqual((bin_dir/'hubi').read_bytes(),backup)
             self.assertFalse((path/'.git/hubi6-workspace-id').exists())
             self.assertFalse((bin_dir/'hubi6').exists())

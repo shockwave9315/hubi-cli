@@ -225,6 +225,8 @@ TEMPLATES = (
     ("Claude session name {name} is taken by {path} ({other}); choose another session name",
      "Nazwa sesji Claude {name} jest już zajęta przez {path} (sesja {other}); wybierz inną nazwę sesji"),
     ("Program unavailable: {name}", "Brak programu: {name}"),
+    ("Program not on the login shell PATH: {name}",
+     "Powłoka logowania nie widzi programu {name}. Dopisz jego katalog do PATH w ~/.profile (nie w ~/.bashrc); sprawdzenie: bash -lc 'command -v {name}'"),
     ("The old guard is running or its state is unknown; first: hubi guard stop", "Działa stary strażnik albo nie da się tego sprawdzić; najpierw: hubi guard stop"),
     ("The session's input is not empty or a dialog is open; nothing sent", "W polu tej sesji jest tekst albo stoi okno wyboru; nic nie wysłano"),
     ("Installed Codex {now} is not the last update {new}; not going back", "Zainstalowany Codex {now} to nie wersja z ostatniej aktualizacji ({new}); nie cofam"),

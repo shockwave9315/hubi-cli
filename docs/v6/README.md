@@ -1,4 +1,4 @@
-# Hubi v6 — technical reference
+# Hubi — technical reference (package `hubi6`, current release v7)
 
 Python 3.11+, standard library only. V6 is the package `hubi6` with its own
 runtime; installed, it is the `hubi` command. Overview, installation and everyday
@@ -378,16 +378,12 @@ verify owner signals, sockets and cgroup writes are denied. `tools/test_v6.py`
 always tears down the lab in finally. For focused development, use
 `sudo python3 tools/v6_lab.py create|sync|run|cleanup` explicitly.
 
-The input audit is preserved in [AUDIT_INPUT.md](AUDIT_INPUT.md); the owner's
-implementation request supersedes its optional v5 fix and cutover suggestions.
-The [implementation report](IMPLEMENTATION_REPORT.md) maps all 19 contracts and
-F1–F15 to code/tests, records measurements, isolation and live fingerprints.
-
 ## Doctor and exit semantics
 
 Doctor is read-only and returns JSON status PASS/WARN/FAIL. PASS means all core
-runtime checks plus configured Codex, Claude, terminal and gh are available
-(ready=true, rc=0). Missing Codex/Claude/gh with a healthy core means WARN
+runtime checks pass and at least one agent (Codex or Claude) is available
+(ready=true, rc=0). A missing second agent or gh is only listed in
+checks.optional_missing. No agent at all with a healthy core means WARN
 (ready=false, runtime_ready=true, rc=3). Missing core dependencies, private
 layout, ownership, linger, kill capability or inconsistent runtime means FAIL
 (rc=1). Clean cutover requires full PASS. Repo issues remain separate diagnostics.
