@@ -155,6 +155,11 @@ def parser():
     act.add_argument("--show", metavar="ID:NUMER", help="pokaż rozmowę w tym miejscu")
     act.add_argument("--on", action="store_true", help="włącz: pobierz agentsview i zbuduj spis rozmów (ok. 1 GB)")
     act.add_argument("--off", action="store_true", help="wyłącz i usuń spis; rozmowy zostają")
+    c = sub.add_parser("usage", help="która sesja Claude ile zużyła i na co",
+                       description="Liczy z zapisów rozmów Claude Code na tym hoście, w cenniku API: do porównań, to nie rachunek ani procent limitu. "
+                                   "Codexa nie liczy.")
+    c.add_argument("--days", type=int, default=7, metavar="LICZBA", help="ile ostatnich dni (domyślnie 7)")
+    c.add_argument("--json", action="store_true", help=as_json)
     c = sub.add_parser("github", help="repozytoria na GitHubie")
     g = c.add_subparsers(dest="github_command", required=True, parser_class=polish)
     ls = g.add_parser("list", help="lista repozytoriów")
@@ -229,7 +234,7 @@ def execute(args):
     # Read-only commands never create state, config, logs, locks or runtime dirs.
     # search writes only its own index in the cache.
     # send writes nothing but its per-session lock and, to Codex from a session, the open request (codex_reply); no log.
-    if args.command not in ("list", "doctor", "inspect", "pane", "send", "search"):
+    if args.command not in ("list", "doctor", "inspect", "pane", "send", "search", "usage"):
         app.c.prepare()
         handler = RotatingFileHandler(app.c.state_base/"hubi6.log", maxBytes=1048576, backupCount=3)
         logging.getLogger("hubi6").addHandler(handler)
@@ -341,6 +346,11 @@ def execute(args):
         return notify(app, args)
     elif args.command == "search":
         return search(app, args)
+    elif args.command == "usage":
+        from . import usage
+        if not 1 <= args.days <= 3650:
+            raise HubiError("--days to liczba od 1 do 3650")
+        usage.run(app.c, args.days, args.json)
     elif args.command == "github":
         from .github import GitHub
         gh = GitHub(app)
