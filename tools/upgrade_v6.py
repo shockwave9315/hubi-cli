@@ -236,7 +236,7 @@ def install(bundle, extra=()):
 def healthy(hubi):
     """Whether the installed Hubi answers and its runtime is whole (a missing agent is not its fault)."""
     try:
-        return json.loads(run(hubi, "doctor").stdout).get("runtime_ready") is True
+        return json.loads(run(hubi, "doctor", "--json").stdout).get("runtime_ready") is True
     except Exception:  # noqa: BLE001 - no answer it can read is not a healthy one
         return False
 

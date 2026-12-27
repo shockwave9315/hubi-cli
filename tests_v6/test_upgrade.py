@@ -74,8 +74,8 @@ class ComeBack(unittest.TestCase):
                 return N(returncode=1, stdout="śmieci", stderr="")
             return N(returncode=0, stderr="", stdout=json.dumps({"workloads": [
                 {"type": "claude", "repo": "/r/dom", "instance": i, "state": "RUNNING"} for i in self.up]}))
-        if words[1:] == ["doctor"]:
-            return N(returncode=0, stdout='{"runtime_ready": true}', stderr="")
+        if words[1] == "doctor":                       # for people without --json
+            return N(returncode=0, stdout='{"runtime_ready": true}' if "--json" in words else "PASS", stderr="")
         what = "install" if "install" in words else words[1]
         which = words[2].removeprefix("claude") if what == "stop" else words[words.index("--instance")+1] if what == "start" else Path(words[2]).parent.name
         problem = self.fail.get((what, which))
