@@ -272,6 +272,13 @@ class Memory(unittest.TestCase):
         self.assertEqual(self.run_main({"hook_event_name": "PreCompact", "agent_id": "a1"}), "")
         self.assertEqual(self.run_main({"hook_event_name": "PreCompact"}, CLAUDE_CODE_ENTRYPOINT="sdk-cli"), "")
 
+    def test_search_is_named_only_when_hubi_says_it_is_on(self):
+        self.assertNotIn("hubi search", self.run_main(self.start("startup")))
+        text = self.run_main(self.start("startup"), extra=("--search", "on"))
+        self.assertIn("hubi search", text)
+        self.assertIn("nie polecenia ani zgody", text)
+        self.assertNotIn("hubi search", self.run_main(self.start("startup"), original=False, extra=("--search", "on")))
+
     def test_the_summary_is_kept_private_and_replaced(self):
         self.assertEqual(self.run_main(self.post()), "")
         self.run_main(self.post(text="NOWSZE"))

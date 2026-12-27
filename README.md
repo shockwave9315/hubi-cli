@@ -180,6 +180,7 @@ hubi inspect ID               # szczegóły (JSON)
 hubi send TYP REPO [NAZWA] -m TEKST  # wyślij wiadomość do sesji po nazwie
 hubi pane TYP REPO [NAZWA]    # panel tmux działającej sesji, np. %14
 hubi github list              # repozytoria na GitHubie
+hubi search TEKST             # szukaj w dawnych rozmowach Claude i Codexa
 hubi guard status             # strażnik limitu Codexa (szczegóły niżej)
 hubi doctor                   # diagnostyka
 hubi --classic                # starsze menu liniowe, awaryjne
@@ -266,6 +267,35 @@ Działają od następnego startu sesji. Zmienia je opcjonalny plik
 
 Błąd w tym pliku nie blokuje startu: działają wartości domyślne, a `hubi list`
 pokazuje, co poprawić. Ile zajmuje rozmowa, pokazuje w sesji `/context`.
+
+### Szukanie w dawnych rozmowach (`hubi search`)
+
+Przeszukuje wszystkie rozmowy Claude i Codexa z tego konta, także dawno zamknięte.
+Korzystasz z tego Ty i same sesje: zanim zapytają o coś, co już ustaliłeś, mogą
+to znaleźć.
+
+```console
+hubi search --on                      # raz: pobiera program i buduje spis (ok. 1 min, ok. 1 GB)
+hubi search "limit Codexa"            # dokładny tekst na górze, potem najnowsze
+hubi search --mine "wgraj"            # tylko to, co wpisano do sesji Claude
+hubi search --repo tv --since 14d "remote control"
+hubi search --show ID:NUMER           # rozmowa w tym miejscu (ID:NUMER z wyniku)
+hubi search --all "LAB GREEN"         # także wyniki narzędzi i wiadomości systemowe
+hubi search --off                     # wyłącz i usuń spis; rozmowy zostają
+```
+
+- Szuka [agentsview](https://github.com/kenn-io/agentsview) (licencja MIT), w wersji
+  zapisanej w Hubi i sprawdzanej sumą kontrolną. Działa tylko na czas szukania
+  (ok. pół sekundy), więc między szukaniami nie zajmuje pamięci.
+- Nic nie wychodzi z hosta: program słucha tylko na 127.0.0.1, z tokenem, a wyjście
+  do internetu ma zamknięte.
+- Spis leży w `~/.cache/hubi6/search` (tylko dla właściciela konta). Zawiera treść
+  rozmów, więc także to, co w nich wklejono. W wynikach szukania agentsview
+  zasłania rozpoznane hasła i klucze, `--show` pokazuje tekst w całości.
+- „wpisane” to wiadomości wpisane do sesji: Twoje, ale też teksty wklejone i wysłane
+  przez `hubi send`. `--mine` pomija Codexa i wiadomości, po których widać, że wysłała
+  je inna sesja albo automat; reszty nie da się odróżnić, więc sprawdź przez `--show`.
+- Sesje Claude dostają zasadę o szukaniu od następnego startu.
 
 ### Codex rusza sam po limicie
 
