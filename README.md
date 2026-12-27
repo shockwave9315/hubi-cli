@@ -53,7 +53,8 @@ rozmowy; bez tego rozmowę wznowisz klawiszem `r` przy starcie.
 
 ## Wymagania
 
-- Linux z `systemd --user` i włączonym linger: `loginctl enable-linger $USER`
+- Linux z `systemd --user` i włączonym linger: `sudo loginctl enable-linger $USER`
+  (raz; to jedyny krok z sudo)
 - Python 3.11 lub nowszy (Debian 12 i Ubuntu 24.04 mają; Ubuntu 22.04 ma za stary),
   tmux jako `/usr/bin/tmux`, `git`, `make`
 - zalogowany `claude` albo `codex` w PATH; wystarczy jeden z nich
@@ -81,20 +82,24 @@ Na starszych Claude Code i Codexie mogą nie działać flagi, z którymi Hubi je
 
 ## Instalacja
 
-Jako zwykły użytkownik, bez sudo:
+Jako zwykły użytkownik (instalatora nie uruchamiaj przez sudo):
 
 ```console
 git clone https://github.com/shockwave9315/hubi-cli ~/repos/hubi-cli
 cd ~/repos/hubi-cli
 make build
 python3 dist/hubi6/install.py install --as-hubi
-~/.local/bin/hubi doctor
 ```
 
-`hubi doctor` ma pokazać `PASS`. Czego brakuje, a nie jest konieczne (drugi agent,
-`gh`), podaje w `optional_missing`. Potem wyloguj się i zaloguj ponownie: na
-świeżym koncie `~/.local/bin` trafia do PATH dopiero wtedy i samo `hubi` zacznie
-działać. Zaloguj się wprost przez SSH; po `su` i `sudo -u` nie ma sesji systemd.
+Wyloguj się i zaloguj ponownie: na świeżym koncie `~/.local/bin` trafia do PATH
+dopiero wtedy. Zaloguj się wprost przez SSH; po `su` i `sudo -u` nie ma sesji
+systemd. Potem sprawdź:
+
+```console
+hubi doctor
+```
+
+Ma pokazać `PASS`. Brak drugiego agenta i `gh` nie przeszkadza.
 
 Po instalacji warto włączyć (każde osobno, wszystko jest domyślnie wyłączone):
 
