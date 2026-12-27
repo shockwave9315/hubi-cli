@@ -14,7 +14,7 @@ import tokenize
 import unittest
 from unittest.mock import patch
 
-from hubi6 import guard as G
+from hubi6 import LABEL, __version__, guard as G
 from hubi6 import menu
 from hubi6.adapters.tmux import NEW_PANE_HINT, label
 from hubi6.config import Config
@@ -188,9 +188,19 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(menu.state_cell(item, menu.UNICODE), ("pyta Cię", "warn"))
         text = "\n".join(menu.render(menu.frame_main(view, menu.Ui(), 100, 30, menu.UNICODE), menu.Theme(False), 100))
         self.assertIn("pyta Cię", text)
-        self.assertIn("HUBI v7", text)
+        self.assertIn("HUBI "+LABEL, text)
         plain_view = menu.build_view(snap, titles)
         self.assertFalse(any(i.asking for i in plain_view.items))
+
+    def test_every_place_names_the_current_version(self):
+        self.assertIn(f'version = "{__version__}"', (ROOT/"pyproject.toml").read_text())
+        for name, words in (("README.md", ("HUBI "+LABEL, f"**{LABEL}**")), ("docs/v5/README.md", (f"to {LABEL}:",)),
+                            ("docs/v6/README.md", (f"current release {LABEL})",))):
+            text = (ROOT/name).read_text()
+            for word in words:
+                self.assertIn(word, text, name)
+        for f in (ROOT/"hubi6").rglob("*.py"):                # the label comes from __version__ alone
+            self.assertNotRegex(f.read_text(), r"(?i)hubi v(?!5\b)\d", f.name)
 
     def test_phone_sized_main_screen_content(self):
         text = "\n".join(menu.render(self.frames(64, 25)["main"], menu.Theme(False), 64))

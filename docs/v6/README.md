@@ -1,4 +1,4 @@
-# Hubi — technical reference (package `hubi6`, current release v7)
+# Hubi — technical reference (package `hubi6`, current release v8)
 
 Python 3.11+, standard library only. V6 is the package `hubi6` with its own
 runtime; installed, it is the `hubi` command. Overview, installation and everyday

@@ -9,7 +9,7 @@ import subprocess
 import sys
 import traceback
 
-from . import __version__, autostart, light, restore_wait
+from . import LABEL, __version__, autostart, light, restore_wait
 from .config import Config
 from .core.model import HubiError, State, Unavailable, display
 from .i18n import DEFAULT_INSTANCE, DEFAULT_NAME, HEALTH_PL, RUNTIME_PL, STATE_PL, instance_of, name_pl, pl, plural
@@ -30,7 +30,7 @@ def polish(**kw):
 
 
 def parser():
-    p = polish(prog="hubi", description="Hubi v7: agenci i terminale w systemd/tmux. Bez polecenia otwiera menu.")
+    p = polish(prog="hubi", description=f"Hubi {LABEL}: agenci i terminale w systemd/tmux. Bez polecenia otwiera menu.")
     p._positionals.title = "polecenia"
     p.add_argument("--version", action="version", version="Hubi "+__version__, help="pokaż wersję")
     p.add_argument("--config", help="inny plik konfiguracji TOML")
