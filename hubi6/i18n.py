@@ -250,6 +250,7 @@ TEMPLATES = (
     ("The weekly stop threshold must be a whole number 0-100, without %: {value}",
      "Próg stopu tygodniowego to liczba całkowita 0–100, bez %: {value}"),
     ("Idle minutes must be a whole number 1-10080: {value}", "Minuty bezczynności to liczba całkowita 1–10080: {value}"),
+    ("Days must be a whole number 1-3650: {value}", "Liczba dni (--days) od 1 do 3650: {value}"),
     ("Max hours must be a whole number 1-720: {value}", "Najdłuższy czas pracy to liczba godzin 1–720: {value}"),
     ("No such guard version: {name}", "Nie ma takiej wersji strażnika: {name}"),
     ("The guard did not stop; check systemctl --user status {unit}", "Strażnik się nie zatrzymał; sprawdź systemctl --user status {unit}"),

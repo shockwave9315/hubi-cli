@@ -34,6 +34,14 @@ if args[0] == "serve":
     open(up, "w").close()
     while True:
         time.sleep(1)
+if args[:2] == ["daemon", "status"]:      # like the real one: 0 either way
+    late = os.path.join(data, "late")
+    if os.path.exists(late):
+        os.unlink(late)
+        print("No agentsview daemon is running.")
+    else:
+        print("agentsview running" if os.path.exists(up) else "No agentsview daemon is running.")
+    sys.exit()
 if not os.path.exists(up):
     sys.exit(1)
 if args[:2] == ["session", "search"]:
@@ -42,6 +50,8 @@ if args[:2] == ["session", "search"]:
         print(raw)
         sys.exit()
     answer = json.loads(raw)
+    if "żółty" in raw.lower():
+        answer["matches"] = [m for m in answer["matches"] if args[-1] in m["snippet"]]
     page = int(args[args.index("--cursor")+1]) if "--cursor" in args else 0
     pages = os.path.join(data, "pages")
     if os.path.exists(pages) and page < int(open(pages).read()):
@@ -169,6 +179,9 @@ class Search(unittest.TestCase):
         self.assertEqual(([m["snippet"] for m in found], cut), (["moje"], False))
         asked = next(a for a, _ in self.calls() if a[:2] == ["session", "search"])
         self.assertEqual(asked[asked.index("--agent")+1], "claude")
+        self.assertNotIn("--include-automated", asked)
+        search.find(self.c, "x")
+        self.assertIn("--include-automated", self.calls()[-1][0])
 
     def test_who_typed_it_is_never_said_to_be_the_owner(self):
         typed = {"role": "user", "content": "wgraj"}
@@ -181,10 +194,29 @@ class Search(unittest.TestCase):
         self.on([match("a", "2026-12-26T22:12:00Z")])
         (self.data/"pages").write_text("2")
         found, cut = search.find(self.c, "x")
-        self.assertEqual((len(found), cut), (3, False))
+        self.assertEqual((len(found), cut), (1, False))
+        asked = [a[a.index("--cursor")+1] for a, _ in self.calls() if "--cursor" in a]
+        self.assertEqual(asked, ["1", "2"])
         (self.data/"pages").write_text("99")
-        found, cut = search.find(self.c, "x", count=100)
-        self.assertEqual((len(found), cut), (search.PAGES, True))
+        self.assertTrue(search.find(self.c, "x", count=100)[1])
+
+    def test_polish_letters_match_in_both_cases(self):
+        self.on([match("Żółty na początku", "2026-12-26T22:12:00Z", ordinal=1), match("jest żółty", "2026-12-25T22:12:00Z", ordinal=2)])
+        for words in ("żółty", "Żółty", "ŻÓŁTY"):
+            self.assertEqual([m["ordinal"] for m in search.find(self.c, words)[0]], [1, 2], words)
+        self.assertEqual(search.spellings("Limit Codexa"), ["Limit Codexa"])     # one search is enough
+        self.assertEqual(search.spellings("właściciel"), ["właściciel"])
+
+    def test_a_server_that_starts_late_is_waited_for(self):
+        self.on([match("a", "2026-12-26T22:12:00Z")])
+        (self.data/"late").touch()
+        self.assertEqual(len(search.find(self.c, "x")[0]), 1)
+
+    def test_a_repository_is_asked_for_as_the_program_names_it(self):
+        self.on()
+        search.find(self.c, "x", repo="moja-strona.pl")
+        asked = next(a for a, _ in self.calls() if a[:2] == ["session", "search"])
+        self.assertEqual(asked[asked.index("--project")+1], "moja_strona.pl")
 
     def test_a_newer_pinned_version_asks_for_the_download_and_stays_on(self):
         self.on()
@@ -236,6 +268,10 @@ class Search(unittest.TestCase):
         self.assertLess(text.index("[7]"), text.index("[8]"))
         self.assertIn("Codex  [8]\npo[31m", text)
         self.assertIn("jeszcze 500 znaków", text)
+        self.assertIn("x"*2500, "\n".join(search.conversation(search.show(self.c, "s1:7"), "s1:7")))      # the place asked for, in full
+        with self.assertRaisesRegex(search.SearchError, "nie ma miejsca 999"):
+            search.show(self.c, "s1:999")
+        search.show(self.c, "codex:s-1:7", 1)
         args = self.calls()[-1][0]
         self.assertEqual((args[args.index("--around")+1], args[-1]), ("7", "codex:s-1"))
         with self.assertRaisesRegex(search.SearchError, "nie ma takiej rozmowy"):

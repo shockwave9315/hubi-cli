@@ -409,7 +409,7 @@ class App:
         from .role_hook import session_name
         name = session_name(repo, display_name(instance), self.c.home)
         settings = light.settings(self.c.config_base, repo)
-        flags = []
+        flags = light.flags(self.c.config_base, name)
         if self.c.claude_names or self.c.claude_remote_control:
             for w in workloads:
                 old = w.record

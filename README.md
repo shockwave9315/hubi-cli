@@ -229,6 +229,7 @@ hubi send TYP REPO [NAZWA] -m TEKST  # wyślij wiadomość do sesji po nazwie
 hubi pane TYP REPO [NAZWA]    # panel tmux działającej sesji, np. %14
 hubi github list              # repozytoria na GitHubie
 hubi search TEKST             # szukaj w dawnych rozmowach Claude i Codexa
+hubi usage                    # która sesja ile zużywa i na co (--days N)
 hubi guard status             # strażnik limitu Codexa (szczegóły niżej)
 hubi doctor                   # diagnostyka
 hubi --classic                # starsze menu liniowe, awaryjne
@@ -311,10 +312,38 @@ Działają od następnego startu sesji. Zmienia je opcjonalny plik
 | `background_summary` | `false` | `true` = streszczenie pisane z wyprzedzeniem: bez czekania, ale po nim zostaje ok. 106 zamiast 62 tys. tokenów |
 | `descriptions` | `100` | ile znaków opisu każdego skilla widzi Claude; wszystkie skille działają dalej |
 | `connectors` | `true` | `false` wyłącza łączniki z claude.ai (Docs, Fleets, Gmail, Kalendarz, Dysk), jeśli ich nie używasz; pamięć, artefakty i własne serwery MCP działają bez nich |
+| `model`, `effort` | puste | model i wysiłek każdej sesji Claude; puste = to, co wybrano w Claude (`/model`, `/effort`) |
+| `[sessions."NAZWA"]` | brak | `model` i `effort` tylko dla sesji o tej nazwie (`<repo>-<nazwa>`, `*` zastępuje dowolny tekst) |
 | `[plugins]` | `"dart-flutter@dart-flutter" = "pubspec.yaml"` | wtyczka działa tylko w repo z tym plikiem (w głównym katalogu albo poziom niżej) |
 
 Błąd w tym pliku nie blokuje startu: działają wartości domyślne, a `hubi list`
 pokazuje, co poprawić. Ile zajmuje rozmowa, pokazuje w sesji `/context`.
+
+Przykład: recenzenci na tańszym modelu, reszta bez zmian. Gdy pasuje kilka
+wpisów, wygrywa późniejszy w pliku. `/model` i `/effort` wpisane w sesji działają
+do jej następnego startu, potem znów obowiązuje plik. Dotyczy tylko sesji Claude,
+ich nazwy pokazuje `hubi usage`. Starsze Hubi (po `make upgrade ARGS=--back`) nie
+zna `model`, `effort` ani `sessions` i pomija wtedy cały plik, także
+`connectors = false`: usuń te klucze, a reszta znów zadziała.
+
+```toml
+[sessions."*-rev*"]              # np. praca-rev, tv-rev-tv
+model = "sonnet"
+effort = "high"
+```
+
+### Zużycie (`hubi usage`)
+
+```bash
+hubi usage                # ostatnie 7 dni
+hubi usage --days 1       # od wczoraj
+hubi usage --json
+```
+
+Pokazuje, ile zużyła każda sesja Claude i na co: nową treść, ponowne czytanie
+rozmowy czy odpowiedzi. Liczy to z zapisów rozmów w `~/.claude/projects`; nic nie
+wysyła i niczego nie zapisuje. Miarą jest cennik API, bo Anthropic nie podaje, jak
+liczy limit w planie: nadaje się do porównań, to nie rachunek ani procent limitu.
 
 ### Szukanie w dawnych rozmowach (`hubi search`)
 
@@ -343,6 +372,8 @@ hubi search --off                     # wyłącz i usuń spis; rozmowy zostają
 - „wpisane” to wiadomości wpisane do sesji: Twoje, ale też teksty wklejone i wysłane
   przez `hubi send`. `--mine` pomija Codexa i wiadomości, po których widać, że wysłała
   je inna sesja albo automat; reszty nie da się odróżnić, więc sprawdź przez `--show`.
+- Wielkość liter nie ma znaczenia, z jednym wyjątkiem: gdy tylko część słów zaczyna
+  się wielką polską literą („żółty Łoś”), wpisz je dokładnie tak samo.
 - Sesje Claude dostają zasadę o szukaniu od następnego startu.
 
 ### Codex rusza sam po limicie

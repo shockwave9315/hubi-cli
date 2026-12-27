@@ -43,6 +43,7 @@ class Working(unittest.TestCase):
     def test_codex_is_busy_during_a_turn_and_a_terminal_while_a_program_runs(self):
         self.assertEqual(self.why(session("codex"), turn={"type": "task_started"}), ["pracuje"])
         self.assertEqual(self.why(session("codex"), turn={"type": "task_complete"}), [])
+        self.assertEqual(self.why(session("codex")), ["pracuje"])       # a turn longer than the part Hubi reads
         self.assertEqual(self.why(session("codex"), file=None), ["nie wiadomo, co robi"])
         self.assertEqual(self.why(session("codex"), file=None, others=[["npm", "test"]]), ["ma coś uruchomionego w tle"])
         self.assertEqual(self.why(session("terminal")), [])
@@ -92,7 +93,7 @@ class ComeBack(unittest.TestCase):
                 mock.patch.object(up, "pause_timers", return_value=[]), mock.patch.object(up, "refusal", return_value=""), \
                 mock.patch.object(up, "say", self.said.append), mock.patch.object(up.time, "sleep"), \
                 mock.patch("hubi6.config.Config.load", return_value=self.c), mock.patch("hubi6.services.App"), \
-                mock.patch("hubi6.autostart.load", return_value={}), mock.patch("hubi6.autostart.report_asking"), \
+                mock.patch("hubi6.autostart.load", return_value={}), mock.patch("hubi6.autostart.prune"), mock.patch("hubi6.autostart.report_asking"), \
                 mock.patch("hubi6.autostart.want", side_effect=want):
             return up.replace(self.home/"work", "", now=True)
 
@@ -120,6 +121,23 @@ class ComeBack(unittest.TestCase):
         self.assertEqual(self.replace(), 1)
         self.assertEqual(self.up, {"b", "c"})
         self.assertIn("nie działają: claude dom a", self.said[-1])
+
+    def test_a_codex_without_a_conversation_starts_new_instead_of_a_list(self):
+        def app(now, saved):
+            return N(codex_conversation=lambda _: now, store=N(conversation=lambda _: saved))
+        self.assertEqual([up.resumes(app(*a), session("codex")) for a in ((None, None), ("x", None), (None, "x"))], [False, True, True])
+        self.assertTrue(up.resumes(app(None, None), session("claude")))
+        self.assertFalse(up.resumes(app("x", "x"), session("terminal")))
+        up_before, self.up = self.up, set()
+        with mock.patch.object(up, "run", self.fake_run), mock.patch.object(up, "say"), mock.patch.object(up.time, "sleep"):
+            up.start("hubi6", [{"kind": "codex", "repo": "/r/dom", "instance": i, "resume": i == "a"} for i in "ab"])
+        self.assertEqual(["--resume" in c for c in self.calls if c[1] == "start"], [True, False])
+        self.up = up_before
+
+    def test_the_unit_gets_names_of_the_callers_variables_never_their_values(self):
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "tajne", "PATH": "/bin", "INNE": "x"}, clear=True), \
+                mock.patch("hubi6.services.launcher_umask", return_value=0o77):
+            self.assertEqual(up.inherited(), ["--property=UMask=0077", "--setenv=ANTHROPIC_API_KEY"])
 
     def test_an_unreadable_list_starts_everything_and_blames_no_session(self):
         self.fail = {"list": True}
@@ -215,7 +233,15 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(set(after), set(before))
         self.assertFalse(set(after.values()) & set(before.values()))
 
-        broken = commit("hubi6/doctor.py", "\nraise RuntimeError('broken on purpose')\n")
+        kept = running()
+        commit("hubi6/doctor.py", "\nraise RuntimeError('broken on purpose')\n")
+        done = upgrade("--now")                              # seen before any stop
+        self.assertEqual(done.returncode, 1, done.stdout+done.stderr)
+        self.assertIn("Nic nie zatrzymano", done.stderr)
+        self.assertEqual((installed(), running()), (second, kept))
+
+        sh("git", "checkout", "-q", "HEAD~1", "--", "hubi6/doctor.py")  # and one that breaks only where it is installed
+        broken = commit("hubi6/doctor.py", "\nif '/.local/lib/' in __file__:\n    raise RuntimeError('broken on purpose')\n")
         done = upgrade("--now")
         self.assertEqual(done.returncode, 1, done.stdout+done.stderr)
         self.assertIn("wróciła poprzednia wersja", done.stdout)

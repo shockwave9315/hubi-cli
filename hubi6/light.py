@@ -20,14 +20,22 @@ unknown keys in config.toml, and a rollback would break on it.
   Calendar, Drive). They stay on by default: whoever uses them must not lose them.
   Memory, artifacts and the owner's own MCP servers are not connectors.
 - plugins: a plugin that loads only in a repository with the given file.
+- model, effort: for every session, or in [sessions."NAME"] for some, * allowed.
+  Unset, Claude keeps the owner's own choice from /model and /effort.
 """
+from fnmatch import fnmatchcase
 from pathlib import Path
+import re
 import tomllib
 
 NAME = "lekko.toml"
 DEFAULTS = {"enabled": True, "window": 280_000, "background_summary": False, "descriptions": 100, "connectors": True,
+            "model": "", "effort": "", "sessions": {},
             "plugins": {"dart-flutter@dart-flutter": "pubspec.yaml"}}
 SMALLEST = 100_000                                     # Claude Code takes no smaller window
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*")
 
 
 class FileError(Exception):
@@ -55,7 +63,35 @@ def load(config_base):
     plugins = data.get("plugins", {})
     if not isinstance(plugins, dict) or any(not isinstance(v, str) or not v or "/" in v for v in plugins.values()):
         raise FileError(f"{path}: plugins to pary „wtyczka” = „nazwa pliku”")
+    sessions = data.get("sessions", {})
+    if not isinstance(sessions, dict) or any(not isinstance(s, dict) or set(s)-{"model", "effort"} for s in sessions.values()):
+        raise FileError(f"{path}: w [sessions.\"nazwa\"] może być tylko model i effort")
+    for s in (data, *sessions.values()):
+        if not isinstance(s.get("model", ""), str) or s.get("model") and not MODEL.fullmatch(s["model"]):
+            raise FileError(f"{path}: model to nazwa, np. \"sonnet\"")
+        if s.get("effort", "") not in ("", *EFFORTS):
+            raise FileError(f"{path}: effort to {', '.join(EFFORTS)}")
     return {**DEFAULTS, **data}
+
+
+def forgiving(config_base):
+    """A wrong file means the defaults: it must never stop a start."""
+    try:
+        return load(config_base)
+    except Exception:  # noqa: BLE001 - also what tomllib raises on absurd nesting
+        return dict(DEFAULTS)
+
+
+def flags(config_base, name):
+    """Claude's options for the session of this name. Of several matching sections the later in the file wins."""
+    s = forgiving(config_base)
+    if not s["enabled"]:
+        return []
+    chosen = {"model": s["model"], "effort": s["effort"]}
+    for pattern, own in s["sessions"].items():
+        if fnmatchcase(name, pattern):
+            chosen.update(own)
+    return [x for key in ("model", "effort") if chosen[key] for x in ("--"+key, chosen[key])]
 
 
 def has_file(repo, name):
@@ -68,11 +104,8 @@ def has_file(repo, name):
 
 
 def settings(config_base, repo):
-    """What to add to Claude's --settings. A wrong file means the defaults: it must never stop a start."""
-    try:
-        s = load(config_base)
-    except Exception:  # noqa: BLE001 - also what tomllib raises on absurd nesting
-        s = dict(DEFAULTS)
+    """What to add to Claude's --settings."""
+    s = forgiving(config_base)
     if not s["enabled"]:
         return {}
     found = {"autoCompactWindow": s["window"], "precomputeCompactionEnabled": s["background_summary"],

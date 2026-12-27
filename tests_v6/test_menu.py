@@ -10,6 +10,7 @@ import signal
 import sys
 import termios
 import time
+import tokenize
 import unittest
 from unittest.mock import patch
 
@@ -424,6 +425,25 @@ class TextTests(unittest.TestCase):
         self.assertGreater(len(messages), 100)
         missing = [m for m in messages if pl(m[2]) == m[2]]
         self.assertFalse(missing, missing)
+
+    @unittest.skipIf(sys.version_info < (3, 12), "an older Python refuses such a file by itself")
+    def test_no_f_string_needs_a_newer_python_than_promised(self):
+        """Python 3.11 cannot read an f-string that uses its own quote inside a field."""
+        wrong = []
+        for path in [p for d in ("hubi6", "tools") for p in sorted((ROOT/d).rglob("*.py"))]:
+            opened = []
+            with path.open("rb") as f:
+                for t in tokenize.tokenize(f.readline):
+                    if t.type in (tokenize.FSTRING_START, tokenize.STRING):
+                        quote = t.string.lstrip("rRbBfFuU")
+                        quote = quote[:3] if quote[:3] in ('"""', "'''") else quote[0]
+                        if quote in opened:
+                            wrong.append(f"{path.name}:{t.start[0]}")
+                        if t.type == tokenize.FSTRING_START:
+                            opened.append(quote)
+                    elif t.type == tokenize.FSTRING_END:
+                        opened.pop()
+        self.assertEqual(wrong, [])
 
     def test_template_fields_are_preserved(self):
         self.assertEqual(pl("Agent executable unavailable: codex"), "Brak programu agenta: codex")
