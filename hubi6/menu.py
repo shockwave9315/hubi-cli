@@ -18,7 +18,7 @@ import threading
 import time
 import unicodedata
 
-from . import autostart, restore_wait
+from . import LABEL, autostart, restore_wait
 from .core.model import HubiError, RepoHealth, State, actions, display
 from .github import GitHub
 from .guard import (PAUSED, THRESHOLDS, WEEKLY, Guard, Setup, canonical, report, summary, threshold, thresholds_note,
@@ -324,7 +324,7 @@ def state_cell(item, glyphs, frame=0):
 
 def head(view, title, width, glyphs):
     good = view.health == "OK"
-    left = [(" HUBI v7", "head"), "  ", (glyphs.ok if good else glyphs.bad, "ok" if good else "bad"),
+    left = [(" HUBI "+LABEL, "head"), "  ", (glyphs.ok if good else glyphs.bad, "ok" if good else "bad"),
             (" runtime "+RUNTIME_PL.get(view.health, view.health), "muted" if good else "bad")]
     if title:
         left += ["   ", (title, "section")]

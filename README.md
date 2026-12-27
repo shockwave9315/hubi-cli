@@ -6,7 +6,7 @@ własnym scope `systemd --user` i własnej sesji tmux, a SSH i samo menu można 
 każdej chwili zamknąć.
 
 ```text
- HUBI v7  ● runtime OK                                      00:24
+ HUBI v8  ● runtime OK                                      00:24
 
  AGENCI I TERMINALE  3
  1  ✳  claude/1          hubi-cli        pracuje ◐         18 min
@@ -22,7 +22,7 @@ każdej chwili zamknąć.
  i szczegóły  r repo  g GitHub  ? pomoc  q shell  x rozłącz
 ```
 
-Aktualna wersja to **v7**: Python 3.11+, sama biblioteka standardowa. Pakiet,
+Aktualna wersja to **v8**: Python 3.11+, sama biblioteka standardowa. Pakiet,
 katalogi i usługi nazywają się dalej `hubi6`. Skrypt `hubi` w katalogu głównym to poprzednia wersja v5 w Bashu,
 zostawiona na wypadek wycofania zmian ([opis v5](docs/v5/README.md)).
 

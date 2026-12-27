@@ -1,7 +1,7 @@
 # Hubi v5
 
 > Archiwum. To opis poprzedniej wersji w Bashu (skrypt `hubi` w katalogu głównym),
-> zostawionej na wypadek wycofania zmian. Aktualna wersja to v7:
+> zostawionej na wypadek wycofania zmian. Aktualna wersja to v8:
 > [README](../../README.md).
 
 Hubi is the SSH launcher for the ai-devbox. The menu itself and temporary

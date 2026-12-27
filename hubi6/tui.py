@@ -10,6 +10,7 @@ import termios
 import time
 import unicodedata
 
+from . import LABEL
 from .core.model import HubiError, actions, display
 from .github import GitHub
 
@@ -225,7 +226,7 @@ def run(app):
                 home = app.git.home()
             except HubiError:
                 home = None
-            rows = ["Hubi v7   runtime: "+snapshot.runtime_health, ""]
+            rows = [f"Hubi {LABEL}   runtime: "+snapshot.runtime_health, ""]
             choices = []
             if screen == "main":
                 choices = snapshot.repos
