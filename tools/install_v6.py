@@ -98,7 +98,7 @@ def reachable():
         raise SystemExit("Hubi: brak systemd (polecenia systemctl); Hubi działa tylko na Linuksie z systemd")
     if done.returncode:
         raise SystemExit("Hubi: nie widać Twojej sesji systemd ("+(done.stderr.strip() or "brak odpowiedzi")+").\n"
-                         "Zaloguj się na to konto wprost przez SSH, nie przez su ani sudo, i włącz: loginctl enable-linger $USER")
+                         "Zaloguj się na to konto wprost przez SSH, nie przez su ani sudo, i włącz: sudo loginctl enable-linger $USER")
 
 
 def zero_state(c):
