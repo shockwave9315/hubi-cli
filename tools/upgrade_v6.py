@@ -77,8 +77,8 @@ def working(app, workloads, processes, own=""):
             last = last_turn_event(file) if file else None
             if w.record.key in asked:
                 why = "ma zlecenie od innej sesji"
-            elif last and last.get("type") == "task_started":
-                why = "pracuje"
+            elif file and (not last or last.get("type") == "task_started"):
+                why = "pracuje"                       # no event: the turn is longer than the part read
             elif background(inside, mcp_commands(app.c.home), w.session.pid):
                 why = "ma coś uruchomionego w tle"
             elif not file and app.store.conversation(w.record.key):
@@ -108,6 +108,19 @@ def present(app):
         raise HubiError("Runtime state UNKNOWN; inspect with: hubi doctor")
     running = [w for w in s.workloads if w.state in (State.RUNNING, State.ATTACHED) and w.session]
     return running, [w for w in s.workloads if w not in running and w.state != State.STOPPED]
+
+
+def resumes(app, w):
+    """Whether the session has a conversation to come back to. Without one Codex would show its list of old ones."""
+    return w.record.kind == "claude" or w.record.kind == "codex" and bool(app.codex_conversation(w) or app.store.conversation(w.record.key))
+
+
+def inherited():
+    """systemd-run options that give the unit what `hubi start` typed here would pass on: keys, proxy, language.
+    Only names: systemd-run reads the values from its own environment, so they are not in anyone's `ps`."""
+    from hubi6.services import ALLOW_ENV, LOCALE_ENV
+    places = ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "CLAUDE_CONFIG_DIR")
+    return [f"--setenv={name}" for name in ALLOW_ENV+LOCALE_ENV+places if name in os.environ and name != "PATH"]
 
 
 def own_scope():
@@ -154,6 +167,8 @@ def prepare(argv, root):
     sessions, ended = present(app)
     if refusal(c, ended):
         raise SystemExit("Nic nie zatrzymano: "+refusal(c, ended))
+    if not healthy(sys.executable, "-B", "-m", "hubi6", cwd=source):
+        raise SystemExit("Nic nie zatrzymano: nowa wersja widzi błąd już teraz i zostałaby cofnięta. Zobacz: hubi doctor")
     # The unit gives its sessions this PATH: a bare one would leave Codex without node.
     path = autostart.login_path(c)
     for name in sorted({c.agents[w.record.kind][0] for w in sessions if w.record.kind in c.agents}|{"tmux", "git"}):
@@ -173,12 +188,15 @@ def prepare(argv, root):
     (work/"log").write_text("")
     # A detached Python in the unit, not this process: stopping the sessions may end this one.
     extra = ["--allow-dirty"] if args.allow_dirty else []
-    started = run("systemd-run", "--user", "--collect", "--quiet", "--unit="+UNIT, f"--setenv=PATH={path}", f"--setenv=HOME={c.home}",
+    started = run("systemd-run", "--user", "--collect", "--quiet", "--unit="+UNIT, f"--setenv=PATH={path}", f"--setenv=HOME={c.home}", *inherited(),
                   f"--property=StandardOutput=append:{work/'log'}", f"--property=StandardError=append:{work/'log'}",
                   "/usr/bin/env", "python3", "-B", work/"upgrade.py", "--run", work, own_scope(), *(["--now"] if args.now else []), *extra)
     if started.returncode:
         raise SystemExit("Nie udało się uruchomić aktualizacji: "+started.stderr.strip())
     print(f"Aktualizuję {revision(installed)[:12]} → {revision(source)[:12]}, sesji do przywrócenia: {len(sessions)}.")
+    if ended:
+        print("Zakończone wcześniej, znikną z listy razem z ostatnim ekranem: "+", ".join(
+            label({"kind": w.record.kind, "repo": w.record.repo.path, "instance": w.record.instance}) for w in ended))
     print("Przepadną tylko budziki i czekania ustawione w rozmowach (np. „sprawdź za godzinę”); przypomnij o nich sesjom.")
     print(f"Sesje zatrzymają się na chwilę i wrócą same. Przebieg: {work/'log'}", flush=True)
     return follow(work/"log")
@@ -233,10 +251,10 @@ def install(bundle, extra=()):
     return "" if done.returncode == 0 else (done.stderr.strip() or f"kod {done.returncode}")
 
 
-def healthy(hubi):
+def healthy(*hubi, **kw):
     """Whether the installed Hubi answers and its runtime is whole (a missing agent is not its fault)."""
     try:
-        return json.loads(run(hubi, "doctor", "--json").stdout).get("runtime_ready") is True
+        return json.loads(run(*hubi, "doctor", "--json", **kw).stdout).get("runtime_ready") is True
     except Exception:  # noqa: BLE001 - no answer it can read is not a healthy one
         return False
 
@@ -257,7 +275,7 @@ def start(hubi, sessions):
     down = missing()
     for s in sessions if down is None else down:
         try:
-            done = run(hubi, "start", s["kind"], s["repo"], "--instance", s["instance"], *([] if s["kind"] == "terminal" else ["--resume"]), timeout=300)
+            done = run(hubi, "start", s["kind"], s["repo"], "--instance", s["instance"], *(["--resume"] if s["resume"] else []), timeout=300)
             say(f"uruchomiona: {label(s)}" if done.returncode == 0 else f"BŁĄD: {label(s)}: {done.stderr.strip()}")
         except (OSError, subprocess.SubprocessError) as e:
             say(f"BŁĄD: {label(s)}: {type(e).__name__}")
@@ -318,7 +336,9 @@ def replace(work, own, now=False, extra=()):
         if why or busy:
             say("Nic nie zatrzymano: "+(why or "w międzyczasie zaczęła się praca: "+"; ".join(f"{n} {w}" for n, w in busy)))
             return 3
-        sessions = [{"kind": w.record.kind, "repo": w.record.repo.path, "instance": w.record.instance} for w in found]
+        sessions = [{"kind": w.record.kind, "repo": w.record.repo.path, "instance": w.record.instance,
+                     "resume": resumes(app, w)} for w in found]
+        autostart.prune(app, app.runtime_snapshot())   # a session the owner closed must not come back after a host restart
         keep = {w.record.key for w in found}|set(autostart.load(c))
         shutil.rmtree(kept, ignore_errors=True)
         shutil.copytree(installed, kept, ignore=shutil.ignore_patterns("__pycache__"))
