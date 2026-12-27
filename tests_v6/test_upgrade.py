@@ -233,7 +233,15 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(set(after), set(before))
         self.assertFalse(set(after.values()) & set(before.values()))
 
-        broken = commit("hubi6/doctor.py", "\nraise RuntimeError('broken on purpose')\n")
+        kept = running()
+        commit("hubi6/doctor.py", "\nraise RuntimeError('broken on purpose')\n")
+        done = upgrade("--now")                              # seen before any stop
+        self.assertEqual(done.returncode, 1, done.stdout+done.stderr)
+        self.assertIn("Nic nie zatrzymano", done.stderr)
+        self.assertEqual((installed(), running()), (second, kept))
+
+        sh("git", "checkout", "-q", "HEAD~1", "--", "hubi6/doctor.py")  # and one that breaks only where it is installed
+        broken = commit("hubi6/doctor.py", "\nif '/.local/lib/' in __file__:\n    raise RuntimeError('broken on purpose')\n")
         done = upgrade("--now")
         self.assertEqual(done.returncode, 1, done.stdout+done.stderr)
         self.assertIn("wróciła poprzednia wersja", done.stdout)
