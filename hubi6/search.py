@@ -177,7 +177,7 @@ class Index:
             raise SearchError(f"agentsview się nie uruchomił: {e}") from e
         try:
             end = time.monotonic()+self.patience
-            while self.call("daemon", "status", timeout=20).returncode:
+            while not self.running():
                 if self.server.poll() is not None:
                     raise SearchError(f"agentsview się nie uruchomił; szczegóły: {folder(self.c)/'serve.log'}")
                 if time.monotonic() >= end:
@@ -197,6 +197,11 @@ class Index:
             self.server.kill()
             self.server.wait()
         self.log.close()
+
+    def running(self):
+        """The exit code is 0 also without a server; only the text tells."""
+        done = self.call("daemon", "status", timeout=20)
+        return done.returncode == 0 and not done.stdout.lstrip().startswith("No ")
 
     def call(self, *args, timeout=60):
         # NO_DAEMON: the program must never start a server of its own that would stay.
@@ -251,31 +256,53 @@ def message(index, m):
     return next((x.get("content", "") for x in found if x.get("ordinal") == m.get("ordinal")), "")
 
 
+def spellings(words):
+    """The program tells "ż" and "Ż" apart (a-z it does not): the words as given, in small letters, and with
+    "Ż" where a word begins."""
+    low = words.lower()
+    out = {}
+    for text in (words, low, " ".join(w[:1].upper()+w[1:] for w in low.split(" "))):
+        out.setdefault(re.sub(r"[A-Z]", lambda m: m[0].lower(), text), text)
+    return list(out.values())
+
+
+def matches(index, args, words):
+    """(matches of every spelling, each once; whether there were more than looked at)."""
+    found, cut = {}, False
+    for text in spellings(words):
+        more, cursor = index.data("matches", args, text)
+        for _ in range(PAGES-1):
+            if not cursor:
+                break
+            page, cursor = index.data("matches", [*args, "--cursor", str(cursor)], text)
+            more += page
+        cut = cut or bool(cursor)
+        for m in more:
+            place = (m.get("session_id"), m.get("ordinal"), m.get("snippet"))
+            if place not in found or (m.get("matched_words") or 0) > (found[place].get("matched_words") or 0):
+                found[place] = m
+    return list(found.values()), cut
+
+
 def find(c, words, *, mine=False, everything=False, repo=None, since=None, count=10):
     """(matches, whether there were more than looked at)."""
-    args = ["session", "search", "--limit", "500", "--include-one-shot"]
-    if not everything:
-        args += ["--in", "messages", "--exclude-system"]
+    args = ["session", "search", "--limit", "500", "--include-one-shot", "--include-automated"]
+    args += ["--include-children"] if everything else ["--in", "messages", "--exclude-system"]
     if repo:
-        args += ["--project", re.sub(r"[^0-9A-Za-z]+", "_", repo)]
+        args += ["--project", repo.replace("-", "_")]                # the only sign it changes in a name
     if since:
         args += ["--since", since]
     if mine:
         args += ["--agent", "claude"]                  # what reaches Codex is mostly sent by other sessions
     with opened(c) as index:
-        found, cursor = index.data("matches", args, words)
-        for _ in range(PAGES-1):
-            if not cursor:
-                break
-            more, cursor = index.data("matches", [*args, "--cursor", str(cursor)], words)
-            found += more
+        found, cut = matches(index, args, words)
         # agentsview lists sessions newest first, but each from its oldest message.
         found.sort(key=lambda m: str(m.get("timestamp", "")), reverse=True)
         found.sort(key=lambda m: (words.lower() not in plain(m.get("snippet", "")).lower(), -(m.get("matched_words") or 0)))
         if mine:
             own = (m for m in found if typed(m) and not relayed(m.get("snippet", "")) and not relayed(message(index, m)))
             found = list(itertools.islice(own, count))
-    return found[:count], bool(cursor)
+    return found[:count], cut
 
 
 def show(c, spot, around=2):
@@ -287,6 +314,8 @@ def show(c, spot, around=2):
         "--direction", "desc", "--limit", str(2*around+1)]
     with opened(c) as index:
         found, _ = index.data("messages", args, match[1])
+    if match[2] and not any(m.get("ordinal") == int(match[2]) for m in found):
+        raise SearchError(f"w tej rozmowie nie ma miejsca {match[2]}")
     agent = "codex" if match[1].startswith("codex:") else "claude"
     return [{"agent": agent, **m} for m in sorted(found, key=lambda m: m.get("ordinal", 0))]
 
@@ -318,10 +347,12 @@ def lines(found):
         yield "    "+" ".join(plain(m.get("snippet", "")).split())
 
 
-def conversation(found, longest=2000):
+def conversation(found, spot="", longest=2000):
+    """The place asked for in full, what is around it cut short."""
+    asked = spot.rpartition(":")[2]
     for m in found:
         text = plain(m.get("content", "")).strip()
-        if len(text) > longest:
+        if len(text) > longest and str(m.get("ordinal")) != asked:
             text = text[:longest]+f"\n… (jeszcze {len(text)-longest} znaków)"
         yield f"── {when(m.get('timestamp'))}  {who(m)}  [{m.get('ordinal')}]"
         yield text or "(bez tekstu)"

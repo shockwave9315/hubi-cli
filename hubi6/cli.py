@@ -538,7 +538,7 @@ def search(app, args):
         elif args.show:
             if words:
                 raise se.SearchError("--show nie bierze słów")
-            for line in se.conversation(se.show(app.c, args.show, max(0, min(2 if args.n is None else args.n, 20)))):
+            for line in se.conversation(se.show(app.c, args.show, max(0, min(2 if args.n is None else args.n, 20))), args.show):
                 print(line)
         elif not words:
             raise se.SearchError("podaj, czego szukać, np. hubi search \"limit Codexa\"")
