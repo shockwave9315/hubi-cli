@@ -116,11 +116,11 @@ def resumes(app, w):
 
 
 def inherited():
-    """systemd-run options that give the unit what `hubi start` typed here would pass on: keys, proxy, language.
+    """systemd-run options that give the unit what `hubi start` typed here would pass on: keys, proxy, language, umask.
     Only names: systemd-run reads the values from its own environment, so they are not in anyone's `ps`."""
-    from hubi6.services import ALLOW_ENV, LOCALE_ENV
+    from hubi6.services import ALLOW_ENV, LOCALE_ENV, launcher_umask
     places = ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "CLAUDE_CONFIG_DIR")
-    return [f"--setenv={name}" for name in ALLOW_ENV+LOCALE_ENV+places if name in os.environ and name != "PATH"]
+    return [f"--property=UMask={launcher_umask():04o}"]+[f"--setenv={name}" for name in ALLOW_ENV+LOCALE_ENV+places if name in os.environ and name != "PATH"]
 
 
 def own_scope():
@@ -168,7 +168,8 @@ def prepare(argv, root):
     if refusal(c, ended):
         raise SystemExit("Nic nie zatrzymano: "+refusal(c, ended))
     if not healthy(sys.executable, "-B", "-m", "hubi6", cwd=source):
-        raise SystemExit("Nic nie zatrzymano: nowa wersja widzi błąd już teraz i zostałaby cofnięta. Zobacz: hubi doctor")
+        raise SystemExit("Nic nie zatrzymano: nowa wersja widzi błąd już teraz i zostałaby cofnięta. Zobacz: "
+                         f"cd {source} && python3 -B -m hubi6 doctor")
     # The unit gives its sessions this PATH: a bare one would leave Codex without node.
     path = autostart.login_path(c)
     for name in sorted({c.agents[w.record.kind][0] for w in sessions if w.record.kind in c.agents}|{"tmux", "git"}):
@@ -197,7 +198,7 @@ def prepare(argv, root):
     if ended:
         print("Zakończone wcześniej, znikną z listy razem z ostatnim ekranem: "+", ".join(
             label({"kind": w.record.kind, "repo": w.record.repo.path, "instance": w.record.instance}) for w in ended))
-    print("Przepadną tylko budziki i czekania ustawione w rozmowach (np. „sprawdź za godzinę”); przypomnij o nich sesjom.")
+    print("Przepadną tylko tekst wpisany i niewysłany oraz budziki i czekania ustawione w rozmowach (np. „sprawdź za godzinę”); przypomnij o nich sesjom.")
     print(f"Sesje zatrzymają się na chwilę i wrócą same. Przebieg: {work/'log'}", flush=True)
     return follow(work/"log")
 

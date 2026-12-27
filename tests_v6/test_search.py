@@ -179,6 +179,9 @@ class Search(unittest.TestCase):
         self.assertEqual(([m["snippet"] for m in found], cut), (["moje"], False))
         asked = next(a for a, _ in self.calls() if a[:2] == ["session", "search"])
         self.assertEqual(asked[asked.index("--agent")+1], "claude")
+        self.assertNotIn("--include-automated", asked)
+        search.find(self.c, "x")
+        self.assertIn("--include-automated", self.calls()[-1][0])
 
     def test_who_typed_it_is_never_said_to_be_the_owner(self):
         typed = {"role": "user", "content": "wgraj"}

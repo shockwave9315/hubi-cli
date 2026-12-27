@@ -286,14 +286,14 @@ def matches(index, args, words):
 
 def find(c, words, *, mine=False, everything=False, repo=None, since=None, count=10):
     """(matches, whether there were more than looked at)."""
-    args = ["session", "search", "--limit", "500", "--include-one-shot", "--include-automated"]
+    args = ["session", "search", "--limit", "500", "--include-one-shot"]
     args += ["--include-children"] if everything else ["--in", "messages", "--exclude-system"]
     if repo:
         args += ["--project", repo.replace("-", "_")]                # the only sign it changes in a name
     if since:
         args += ["--since", since]
-    if mine:
-        args += ["--agent", "claude"]                  # what reaches Codex is mostly sent by other sessions
+    # What reaches Codex is mostly sent by other sessions, and what starts an automatic one was typed by nobody.
+    args += ["--agent", "claude"] if mine else ["--include-automated"]
     with opened(c) as index:
         found, cut = matches(index, args, words)
         # agentsview lists sessions newest first, but each from its oldest message.

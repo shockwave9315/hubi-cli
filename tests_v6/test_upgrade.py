@@ -135,8 +135,9 @@ class ComeBack(unittest.TestCase):
         self.up = up_before
 
     def test_the_unit_gets_names_of_the_callers_variables_never_their_values(self):
-        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "tajne", "PATH": "/bin", "INNE": "x"}, clear=True):
-            self.assertEqual(up.inherited(), ["--setenv=ANTHROPIC_API_KEY"])
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "tajne", "PATH": "/bin", "INNE": "x"}, clear=True), \
+                mock.patch("hubi6.services.launcher_umask", return_value=0o77):
+            self.assertEqual(up.inherited(), ["--property=UMask=0077", "--setenv=ANTHROPIC_API_KEY"])
 
     def test_an_unreadable_list_starts_everything_and_blames_no_session(self):
         self.fail = {"list": True}

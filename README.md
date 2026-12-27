@@ -321,10 +321,13 @@ pokazuje, co poprawić. Ile zajmuje rozmowa, pokazuje w sesji `/context`.
 
 Przykład: recenzenci na tańszym modelu, reszta bez zmian. Gdy pasuje kilka
 wpisów, wygrywa późniejszy w pliku. `/model` i `/effort` wpisane w sesji działają
-do jej następnego startu, potem znów obowiązuje plik.
+do jej następnego startu, potem znów obowiązuje plik. Dotyczy tylko sesji Claude,
+ich nazwy pokazuje `hubi usage`. Starsze Hubi (po `make upgrade ARGS=--back`) nie
+zna `model`, `effort` ani `sessions` i pomija wtedy cały plik, także
+`connectors = false`: usuń te klucze, a reszta znów zadziała.
 
 ```toml
-[sessions."*-rev"]
+[sessions."*-rev*"]              # np. praca-rev, tv-rev-tv
 model = "sonnet"
 effort = "high"
 ```
@@ -369,6 +372,8 @@ hubi search --off                     # wyłącz i usuń spis; rozmowy zostają
 - „wpisane” to wiadomości wpisane do sesji: Twoje, ale też teksty wklejone i wysłane
   przez `hubi send`. `--mine` pomija Codexa i wiadomości, po których widać, że wysłała
   je inna sesja albo automat; reszty nie da się odróżnić, więc sprawdź przez `--show`.
+- Wielkość liter nie ma znaczenia, z jednym wyjątkiem: gdy tylko część słów zaczyna
+  się wielką polską literą („żółty Łoś”), wpisz je dokładnie tak samo.
 - Sesje Claude dostają zasadę o szukaniu od następnego startu.
 
 ### Codex rusza sam po limicie

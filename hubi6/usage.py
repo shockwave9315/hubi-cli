@@ -152,7 +152,8 @@ def share(x, total):
 
 def report(rows, unknown, days, count=12):
     total = sum(r["cost"] for r in rows)
-    yield f"Zużycie Claude, {"ostatni dzień" if days == 1 else f"ostatnie {days} dni"}. Miara: cennik API z {PRICED}, do porównań; to nie rachunek ani procent limitu."
+    period = "ostatni dzień" if days == 1 else f"ostatnie {days} dni"
+    yield f"Zużycie Claude, {period}. Miara: cennik API z {PRICED}, do porównań; to nie rachunek ani procent limitu."
     if not total:
         yield "Nic w tym czasie."
     else:
