@@ -18,7 +18,7 @@ import threading
 import time
 import unicodedata
 
-from . import LABEL, autostart, restore_wait
+from . import LABEL, autostart, restore_wait, update
 from .core.model import HubiError, RepoHealth, State, actions, display
 from .github import GitHub
 from .guard import (PAUSED, THRESHOLDS, WEEKLY, Guard, Setup, canonical, report, summary, threshold, thresholds_note,
@@ -34,6 +34,9 @@ TICK = .12
 KINDS = {"l": "claude", "c": "codex", "t": "terminal"}
 HOME_KEY = "h"            # the home workspace: a shell or an agent outside any repository
 GUARD_KEY = "s"           # the Codex limit guard (strażnik)
+NEW_KEY = "n"             # a new repository
+UPDATE_KEY = "u"          # the newest Hubi from GitHub
+RELOAD = 97               # the loop ended because Hubi was replaced: start the new one
 HOME_NOTE = "bez repo"
 SHELLS = {"bash", "zsh", "sh", "dash", "fish", "ksh", "tmux", "python3", "sleep", ""}
 GENERIC_TITLES = {"", "claude", "claude code", "codex", "openai codex"}
@@ -191,6 +194,7 @@ class View:
     codex_resume: object = None   # (style, text) from codex_resume.summary, None when switched off
     codex_update: object = None   # (style, text) from codex_update.summary, None when quiet
     restore_wait: object = None   # (style, text) from restore_wait.summary, None when quiet
+    update: object = None         # (style, text) from update.summary, None when this is the newest Hubi
 
 
 def places(view):
@@ -422,16 +426,19 @@ def frame_main(view, ui, width, height, glyphs):
     repos = [repo_row(HOME_KEY if row is view.home else "", row, width, glyphs, selected=ui.cursor == len(shown)+n)
              for n, row in enumerate(places(view))]
     hints = [("1-9", "wejdź"), ("l", "Claude"), ("c", "Codex"), ("t", "terminal"), ("d", "zatrzymaj"),
-             ("i", "szczegóły"), ("r", "repo"), (HOME_KEY, "~ bez repo"), (GUARD_KEY, "strażnik"), ("g", "GitHub"),
+             ("i", "szczegóły"), ("r", "repo"), (NEW_KEY, "nowe repo"), (HOME_KEY, "~ bez repo"), (GUARD_KEY, "strażnik"), ("g", "GitHub"),
              ("?", "pomoc"), ("q", "shell" if ui.autologin else "wyjdź")]
     if view.home is None:
         hints.remove((HOME_KEY, "~ bez repo"))
+    if height < 12:                                # a tiny screen: the list matters more, ? still names the key
+        hints.remove((NEW_KEY, "nowe repo"))
     guard = guard_line(view.guard, width, glyphs)
     if guard is None:
         hints.remove((GUARD_KEY, "strażnik"))
     if view.codex_resume and not (view.guard is not None and view.guard.running):
         guard = resume_line(view.codex_resume, width, glyphs, key=guard is not None)
-    notes = [guard, update_line(view.codex_update, width, glyphs), update_line(view.restore_wait, width, glyphs, "CLAUDE")]
+    notes = [guard, update_line(view.codex_update, width, glyphs), update_line(view.restore_wait, width, glyphs, "CLAUDE"),
+             update_line(view.update, width, glyphs, "HUBI", UPDATE_KEY)]
     notes = [line for line in notes if line is not None]
     if ui.autologin:
         hints.append(("x", "rozłącz"))
@@ -466,13 +473,13 @@ def resume_line(state, width, glyphs, key):
             (clip(display(text), max(4, width-15)), style if style != "ok" else "")]
 
 
-def update_line(state, width, glyphs, label="CODEX"):
-    """The Codex update (or Claude waiting after a restart) in one main-screen line, only when there is something to say."""
+def update_line(state, width, glyphs, label="CODEX", key=""):
+    """The Codex update (Claude waiting after a restart, a newer Hubi) in one main-screen line, only when there is something to say."""
     if not state:
         return None
     style, text = state
     mark = glyphs.ok if style in ("ok", "muted") else glyphs.bad
-    return [" ", ("  ", ""), " ", (label+" ", "section"), (mark+" ", style if style != "muted" else ""),
+    return [" ", (pad(key, 2), "key"), " ", (label+" ", "section"), (mark+" ", style if style != "muted" else ""),
             (clip(display(text), max(4, width-7-len(label))), style if style not in ("ok", "muted") else "")]
 
 
@@ -654,7 +661,9 @@ HELP = (
     ("d", "zatrzymaj: numer sesji, potem q potwierdza"),
     ("i", "szczegóły: podgląd, dołączenie, przejęcie, naprawa"),
     ("r", "widok repozytorium i status Gita"),
+    (NEW_KEY, "nowe repo: na GitHubie i w katalogu roboczym"),
     ("g", "repozytoria na GitHubie, klonowanie"),
+    (UPDATE_KEY, "wgraj najnowsze Hubi z GitHuba, sesje wracają same"),
     (GUARD_KEY, "strażnik limitu Codexa: stan, log, CP, Codex i kontakt, progi, wersja"),
     ("0", "wróć (także Esc i Backspace)"),
     ("strzałki", "kursor, Enter = wejdź"),
@@ -885,6 +894,7 @@ class Menu:
         from .codex_update import read_state, summary as update_summary
         self.view.codex_update = update_summary(read_state(self.app.c))
         self.view.restore_wait = restore_wait.summary(self.app.c)
+        self.view.update = update.summary(self.app.c)
 
     def home(self):
         if self.view.home is None:
@@ -1122,6 +1132,46 @@ class Menu:
         self.say(pl(self.catalogue.error) if self.catalogue.error else "Lista odświeżona",
                  "warn" if self.catalogue.error else "ok")
 
+    def new_repo(self):
+        answer = self.ask_line("Nazwa nowego repo: ")
+        if answer is None or not answer.strip():
+            return self.say("Anulowano", "muted")
+        name = self.github.new_name(answer)
+        with self.busy("Sprawdzam konto na GitHubie"+self.glyphs.more):
+            owner = self.github.owner()
+        self.reader.settle()
+        self.say(f"Utworzyć {owner}/{name} na GitHubie i w {self.app.c.repos}?   q = prywatne   p = publiczne   inny klawisz = nie", "confirm")
+        self.draw()
+        private = {"q": True, "p": False}.get((self.reader.key() or "").lower())
+        self.say("")
+        if private is None:
+            return self.say("Anulowano", "muted")
+        with self.busy(f"Tworzę {owner}/{name}"+self.glyphs.more):
+            ref = self.github.create(name, private, owner)
+        self.catalogue = None
+        self.open_repo(ref)
+        self.say(f"Utworzono {'prywatne' if private else 'publiczne'} repo {owner}/{name}", "ok")
+
+    def upgrade(self):
+        """The newest Hubi, on the normal screen; afterwards this menu is the new one too."""
+        if not self.confirm("Wgrać najnowsze Hubi? Sesje staną na chwilę i wrócą same."):
+            return self.say("Anulowano", "muted")
+        before = update.installed(self.app.c)
+        self.screen.leave()
+        try:
+            try:
+                update.run(self.app.c)
+            except HubiError as e:
+                print(pl(e))
+            self.reader.settle()
+            self.reader.prompt("\nEnter = wróć do menu ")
+        finally:
+            self.screen.write("\033[H\033[2J")
+            self.screen.enter()
+            self.reader.rearm()
+        if update.installed(self.app.c) != before:
+            return RELOAD
+
     def back(self):
         ui = self.ui
         ui.screen = {"pick": "main", "repo": "main", "detail": "main", "github": "main", "help": "main",
@@ -1180,6 +1230,10 @@ class Menu:
             ui.verb = "stop" if key == "d" else "info"
         elif key == "g":
             self.open_github()
+        elif key == NEW_KEY:
+            self.new_repo()
+        elif key == UPDATE_KEY:
+            return self.upgrade()
         elif key == GUARD_KEY and view.guard is not None and view.guard.configured:
             ui.screen = "guard"
         elif key == "?":
@@ -1485,9 +1539,14 @@ def run(app):
         screen.enter()
         try:
             reader.arm()
-            return Menu(app, reader, screen).loop()
+            update.watch(app.c)
+            code = Menu(app, reader, screen).loop()
         finally:
             screen.leave()
             signal.signal(signal.SIGWINCH, previous)
             os.close(read_end)
             os.close(write_end)
+    if code == RELOAD:                                # the terminal is as it was: the new menu starts in this process
+        hubi = str(app.c.home/".local/bin/hubi6")
+        os.execv(hubi, [hubi]+sys.argv[1:])
+    return code

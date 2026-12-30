@@ -167,7 +167,8 @@ class RenderTests(unittest.TestCase):
                 "bad", "Codex może NIE DZIAŁAĆ: 0.180.0 rejected; going back to 0.178.0 failed. Napraw: npm install -g @openai/codex@0.178.0")),
                 menu.Ui(), width, height, g),
             "main-restore": menu.frame_main(replace(view, guard=guard_status(), codex_update=("ok", "zaktualizowany"), restore_wait=(
-                "warn", "sesje czekają po restarcie na 192.168.1.10:8123, najwyżej do 19:53")), menu.Ui(), width, height, g),
+                "warn", "sesje czekają po restarcie na 192.168.1.10:8123, najwyżej do 19:53"), update=("ok", "jest nowsza wersja, u = wgraj")),
+                menu.Ui(), width, height, g),
         }
 
     def test_no_frame_wraps_or_overflows_at_any_size(self):
@@ -1150,6 +1151,65 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(m.ui.screen, "detail")
         self.press(m, "v")
         self.assertEqual(app.calls[-1][2], "view")
+
+    def test_a_new_repository_is_private_with_q_public_with_p_and_opens(self):
+        for key, private in ((b"q", True), (b"p", False), (b"x", None)):
+            m, app = self.make()
+            os.write(self.wr, b"fresh\n")
+            self.later(key, .4)
+            with patch.object(m.github, "owner", return_value="owner"), \
+                    patch.object(m.github, "create", return_value=ref("fresh")) as create, self.subTest(key=key):
+                self.press(m, "n")
+                if private is None:
+                    create.assert_not_called()
+                    self.assertEqual((m.ui.screen, m.ui.message), ("main", "Anulowano"))
+                else:
+                    create.assert_called_once_with("fresh", private, "owner")
+                    self.assertEqual((m.ui.screen, m.ui.repo.path), ("repo", ref("fresh").path))
+                    self.assertIn("prywatne" if private else "publiczne", m.ui.message)
+
+    def test_a_bad_repository_name_stops_before_github(self):
+        m, app = self.make()
+        os.write(self.wr, "zła nazwa\n".encode())
+        with patch.object(m.github, "owner") as owner:
+            self.press(m, "n")
+        owner.assert_not_called()
+        self.assertIn("Nazwa repo", m.ui.message)
+
+    def test_update_needs_q_and_reloads_only_a_replaced_hubi(self):
+        for key, versions, code in ((b"n", ("a", "a"), None), (b"q", ("a", "a"), None), (b"q", ("a", "b"), menu.RELOAD)):
+            m, app = self.make()
+            self.later(key)
+            if key == b"q":
+                self.later(b"\n", .7)
+            with patch.object(menu.update, "installed", side_effect=versions), patch.object(menu.update, "summary", return_value=None), \
+                    patch.object(menu.update, "run", return_value=0) as run, self.subTest(key=key, versions=versions):
+                with patch("hubi6.tui.sys.stdout", io.StringIO()):
+                    self.assertEqual(m.handle("u"), code)
+                self.assertEqual(run.call_count, key == b"q")
+
+    def test_the_menu_that_was_replaced_starts_the_new_one(self):
+        class Terminal:
+            fd = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                order.append("restored")
+        for code in (menu.RELOAD, 98):
+            order = []
+            tty = type("Tty", (), {"isatty": lambda self: True, "fileno": lambda self: 0})()
+            with patch.object(menu.sys, "stdin", tty), patch.object(menu.sys, "stdout", tty), patch.dict(os.environ), \
+                    patch.object(menu, "terminal", return_value=Terminal()), patch.object(menu, "Menu") as made, \
+                    patch.object(menu, "Screen"), patch.object(menu, "Keys"), patch.object(menu.update, "watch"), \
+                    patch.object(menu.os, "execv", side_effect=lambda *a: order.append(a)), patch.object(menu.sys, "argv", ["hubi6", "x"]):
+                made.return_value.loop.return_value = code
+                os.environ.pop("HUBI6_ACTIVE", None)
+                app = FakeApp()
+                self.assertEqual(menu.run(app), code)
+            hubi = str(app.c.home/".local/bin/hubi6")
+            self.assertEqual(order, ["restored"]+([(hubi, [hubi, "x"])] if code == menu.RELOAD else []))
 
     def test_github_open_local_and_clone_needs_typed_tak(self):
         m, app = self.make()

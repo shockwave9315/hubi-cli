@@ -160,6 +160,17 @@ def parser():
                                    "Codexa nie liczy.")
     c.add_argument("--days", type=int, default=7, metavar="LICZBA", help="ile ostatnich dni (domyślnie 7)")
     c.add_argument("--json", action="store_true", help=as_json)
+    c = sub.add_parser("new", help="nowe repozytorium: na GitHubie i w katalogu roboczym",
+                       description="Tworzy repozytorium na Twoim koncie GitHub (z README) i pobiera je do katalogu roboczego. Wypisuje ścieżkę.")
+    c.add_argument("name", metavar="NAZWA", help="litery bez ogonków, cyfry, - _ .")
+    c.add_argument("--public", action="store_true", help="publiczne (bez tego: prywatne)")
+    c = sub.add_parser("update", help="wgraj najnowsze Hubi z GitHuba; sesje wracają same",
+                       description="Pobiera najnowszą wersję z GitHuba, zatrzymuje sesje na chwilę, wgrywa ją i uruchamia każdą sesję w jej rozmowie. "
+                                   "Gdy któraś sesja pracuje, nic nie zatrzymuje. Nieudane wgranie samo przywraca poprzednią wersję.",
+                       epilog="Kody wyjścia: 0 = wgrano albo masz już najnowszą; 3 = któraś sesja pracuje, nic nie zmieniono; inny = błąd.")
+    act = c.add_mutually_exclusive_group()
+    act.add_argument("--now", action="store_true", help="nie czekaj na sesje, które pracują (ich bieżąca praca się urwie)")
+    act.add_argument("--back", action="store_true", help="wróć do wersji sprzed ostatniej aktualizacji")
     c = sub.add_parser("github", help="repozytoria na GitHubie")
     g = c.add_subparsers(dest="github_command", required=True, parser_class=polish)
     ls = g.add_parser("list", help="lista repozytoriów")
@@ -351,6 +362,12 @@ def execute(args):
         if not 1 <= args.days <= 3650:
             raise HubiError(f"Days must be a whole number 1-3650: {args.days}")
         usage.run(app.c, args.days, args.json)
+    elif args.command == "update":
+        from . import update
+        return update.run(app.c, args.now, args.back)
+    elif args.command == "new":
+        from .github import GitHub
+        print(GitHub(app).create(args.name, private=not args.public).path)
     elif args.command == "github":
         from .github import GitHub
         gh = GitHub(app)

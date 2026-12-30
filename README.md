@@ -64,7 +64,7 @@ rozmowy; bez tego rozmowę wznowisz klawiszem `r` przy starcie.
 - PATH do `claude`, `codex` i `node` wpisany w `~/.profile`, nie w `~/.bashrc` (nvm
   dopisuje się do `~/.bashrc`, więc przenieś jego linie). Inaczej sesje nie wrócą po
   restarcie. Sprawdzenie: `bash -lc 'command -v claude codex node'`
-- `gh` z zalogowanym kontem, jeśli chcesz listę z GitHuba
+- `gh` z zalogowanym kontem, jeśli chcesz listę z GitHuba i nowe repo z menu
 
 Używane na co dzień na Debianie 13 z tmux 3.7, Claude Code 2.1.358 i Codexem 0.180.
 Na starszych Claude Code i Codexie mogą nie działać flagi, z którymi Hubi je uruchamia.
@@ -125,26 +125,32 @@ jakakolwiek sesja Hubi.
 ### Aktualizacja
 
 ```console
-cd ~/repos/hubi-cli
-git pull
-make upgrade
+hubi update
 ```
 
-Hubi sam zatrzyma sesje, wgra nową wersję i uruchomi każdą z powrotem w jej
+Albo `u` w menu, które samo pokaże, że na GitHubie jest nowsza wersja. (Hubi
+starsze niż 8.1 nie zna tego polecenia; ostatni raz: `cd ~/repos/hubi-cli && git pull && make upgrade`.)
+
+Hubi pobierze najnowszą wersję z GitHuba, zatrzyma sesje, wgra ją i uruchomi każdą z powrotem w jej
 rozmowie; terminale startują od nowa. Gdy któraś sesja pracuje, czeka na Twój wybór
 albo ma coś uruchomionego w tle, nic się nie zatrzyma i zobaczysz jej nazwę.
 Tekst wpisany i niewysłany przepada, tak samo budziki i czekania ustawione przez
 sesję (np. „sprawdź za godzinę”): tego Hubi nie widzi, więc przypomnij jej o nich.
 
-- `make upgrade ARGS=--now`: nie czekaj na pracujące sesje, ich bieżąca praca się urwie
-- `make upgrade ARGS=--back`: wróć do wersji sprzed ostatniej aktualizacji
+- `hubi update --now`: nie czekaj na pracujące sesje, ich bieżąca praca się urwie
+- `hubi update --back`: wróć do wersji sprzed ostatniej aktualizacji
+
+Nic nie wgrywa się samo. Otwarte menu co kilka godzin pyta GitHuba o numer
+najnowszej wersji i niczego przy tym nie wysyła. Własne zmiany w kodzie Hubi
+wgrywa `make upgrade` w katalogu repozytorium; `hubi update` odmówi, gdy wgrana
+wersja ma zmiany, których nie ma na GitHubie.
 
 Nieudana instalacja sama przywraca poprzednią wersję. Przebieg: `~/.cache/hubi6/upgrade/log`.
 
 ### Odinstalowanie
 
 ```console
-python3 dist/hubi6/install.py uninstall
+python3 ~/.local/lib/hubi6/install.py uninstall
 ```
 
 Też wymaga zatrzymanych sesji. Usuwa pakiet, usługi i timery, konfigurację i stan Hubi,
@@ -171,7 +177,9 @@ Ominięcie menu: `ssh -t HOST 'HUBI_NOAUTO=1 bash -il'`.
 | `d` | zatrzymaj: numer sesji, potem `q` potwierdza |
 | `i` | szczegóły sesji: podgląd, współdzielenie, przejęcie, naprawa |
 | `r` | widok repozytorium i `git status` |
+| `n` | nowe repo: na GitHubie i w katalogu roboczym |
 | `g` | repozytoria na GitHubie, klonowanie |
+| `u` | wgraj najnowsze Hubi z GitHuba, sesje wracają same |
 | `s` | strażnik limitu Codexa (tylko gdy jest skonfigurowany) |
 | `?` | pomoc |
 | `q` / `x` | powłoka / rozłącz (`x` tylko po autologinie) |
@@ -227,10 +235,12 @@ hubi stop ID                  # zatrzymaj sesję
 hubi inspect ID               # szczegóły (JSON)
 hubi send TYP REPO [NAZWA] -m TEKST  # wyślij wiadomość do sesji po nazwie
 hubi pane TYP REPO [NAZWA]    # panel tmux działającej sesji, np. %14
+hubi new NAZWA                # nowe repo na GitHubie i w ~/repos (prywatne; --public = publiczne)
 hubi github list              # repozytoria na GitHubie
 hubi search TEKST             # szukaj w dawnych rozmowach Claude i Codexa
 hubi usage                    # która sesja ile zużywa i na co (--days N)
 hubi guard status             # strażnik limitu Codexa (szczegóły niżej)
+hubi update                   # wgraj najnowsze Hubi z GitHuba
 hubi doctor                   # diagnostyka
 hubi --classic                # starsze menu liniowe, awaryjne
 ```
@@ -322,7 +332,7 @@ pokazuje, co poprawić. Ile zajmuje rozmowa, pokazuje w sesji `/context`.
 Przykład: recenzenci na tańszym modelu, reszta bez zmian. Gdy pasuje kilka
 wpisów, wygrywa późniejszy w pliku. `/model` i `/effort` wpisane w sesji działają
 do jej następnego startu, potem znów obowiązuje plik. Dotyczy tylko sesji Claude,
-ich nazwy pokazuje `hubi usage`. Starsze Hubi (po `make upgrade ARGS=--back`) nie
+ich nazwy pokazuje `hubi usage`. Starsze Hubi (po `hubi update --back`) nie
 zna `model`, `effort` ani `sessions` i pomija wtedy cały plik, także
 `connectors = false`: usuń te klucze, a reszta znów zadziała.
 
@@ -660,7 +670,7 @@ Plik `~/.config/hubi6/config.toml` jest opcjonalny. Wzór z opisem:
 | Klucz | Domyślnie | Znaczenie |
 |---|---|---|
 | `repos_root` | `~/repos` | gdzie szukać repozytoriów |
-| `home_workspace` | `~` | katalog dla sesji poza repozytorium, poza `repos_root`; `""` wyłącza |
+| `home_workspace` | `~` | katalog dla sesji poza repozytorium (sam `repos_root` albo miejsce poza nim); `""` wyłącza |
 | `[agents] claude` | `["claude", "--permission-mode", "bypassPermissions"]` | polecenie Claude |
 | `[agents] codex` | `["codex", "--no-daemon", "-c", "check_for_update_on_startup=false"]` | polecenie Codexa |
 | `[ui] refresh` | `2` | odświeżanie listy w sekundach |

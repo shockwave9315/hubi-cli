@@ -22,6 +22,7 @@ class FakeRunner:
         self.count = 0
         self.clone_fail = False
         self.hook = None
+        self.create = (0, "", "")
 
     def run(self, args, **kwargs):
         self.calls += 1
@@ -33,6 +34,12 @@ class FakeRunner:
             limit = int(args[args.index("--limit")+1])
             data = [{"nameWithOwner": f"owner/repo{i}", "isPrivate": True, "isFork": True, "isArchived": True} for i in range(min(limit, self.count))]
             return subprocess.CompletedProcess(args, 0, json.dumps(data), "")
+        if args[:3] == ["gh", "repo", "create"]:
+            if isinstance(self.create, Exception):
+                raise self.create
+            return subprocess.CompletedProcess(args, *self.create)
+        if args[:3] == ["gh", "api", "user"]:
+            return subprocess.CompletedProcess(args, 0, "person\n", "")
         if args[0] == "systemd-run":
             ix = args.index("clone")
             url, dest = args[ix+1:ix+3]
@@ -65,6 +72,46 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(len(result.repos), 205)
         self.assertEqual(len(self.r.argv), 3)
         self.assertTrue(all(r["isPrivate"] and r["isFork"] and r["isArchived"] for r in result.repos))
+
+    def created(self):
+        return [a[3:] for a in self.r.argv if a[:3] == ["gh", "repo", "create"]]
+
+    def test_a_new_repository_is_private_unless_asked_and_lands_in_the_workspace(self):
+        self.r.count = 1
+        self.gh.list()
+        ref = self.gh.create(" fresh ")
+        self.assertEqual(ref.path, str((self.c.repos/"fresh").resolve()))
+        self.assertEqual(ref.origin, "github.com/owner/fresh")
+        self.gh.create("open.one", private=False)
+        self.assertEqual(self.created(), [["owner/fresh", "--private", "--add-readme"], ["owner/open.one", "--public", "--add-readme"]])
+        self.r.argv.clear()
+        self.gh.list()                                               # the saved list did not know the new ones
+        self.assertEqual(self.r.argv[0][:3], ["gh", "repo", "list"])
+
+    def test_the_account_comes_from_gh_when_the_configuration_names_none(self):
+        gh = GitHub(App(replace(self.c, github_owner=""), self.r))
+        self.assertEqual(gh.owner(), "person")
+
+    def test_a_bad_or_taken_name_is_refused_before_github_hears_of_it(self):
+        (self.c.repos/"mine").mkdir(parents=True)
+        for name in ("", "-x", "a b", "zażółć", "a/b", "../x", "x.git", "x"*101, "mine"):
+            with self.subTest(name=name), self.assertRaises(HubiError):
+                self.gh.create(name)
+        self.assertEqual(self.created(), [])
+
+    def test_every_way_creation_fails_says_what_happened(self):
+        for result, words in (((1, "", "GraphQL: Name already exists on this account (createRepository)"), "already has a repository owner/fresh"),
+                              ((1, "", "HTTP 403"), "did not create"), (HubiError("gh: TimeoutExpired"), "did not answer in time")):
+            self.r.create = result
+            with self.subTest(words=words), self.assertRaisesRegex(HubiError, words):
+                self.gh.create("fresh")
+        self.assertFalse((self.c.repos/"fresh").exists())
+
+    def test_created_but_not_downloaded_is_told_apart(self):
+        with patch.object(self.gh, "clone", side_effect=HubiError("Offline")) as clone, patch("hubi6.github.time.sleep"), \
+                self.assertRaisesRegex(HubiError, "Created owner/fresh on GitHub, but not downloaded"):
+            self.gh.create("fresh")
+        self.assertEqual((len(self.created()), clone.call_count), (1, 3))       # created once, downloaded again
 
     def test_accessible_collaborator_and_org_pagination(self):
         gh = GitHub(App(replace(self.c, github_owner=""), self.r))

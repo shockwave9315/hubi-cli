@@ -44,13 +44,14 @@ EXACT = {
     "Codex is running; close every Codex session first": "Codex działa; najpierw zamknij wszystkie sesje Codexa",
     "Codex update in progress; try again in a minute": "Trwa aktualizacja Codexa; spróbuj za minutę",
     "Another Codex update or start holds the lock": "Trwa inna aktualizacja albo start Codexa; spróbuj za chwilę",
-    "Home workspace is disabled in the configuration": "Katalog domowy (bez repo) jest wyłączony w konfiguracji: home_workspace",
+    "Home workspace is disabled in the configuration": "Praca bez repo jest wyłączona: w ~/.config/hubi6/config.toml ustaw home_workspace = \"~\"",
     "Home workspace is unavailable": "Katalog domowy (bez repo) jest niedostępny",
     "Home workspace is not a directory": "Katalog domowy (bez repo) nie jest katalogiem",
     "Home workspace changed or is not the configured one": "Katalog domowy zmienił się albo nie jest tym z konfiguracji",
     "The home workspace is not a Git repository": "Katalog domowy nie jest repozytorium Git",
     "home_workspace must be a path string": "home_workspace musi być ścieżką zapisaną jako tekst",
-    "home_workspace must be outside repos_root": "home_workspace musi leżeć poza katalogiem repozytoriów (repos_root)",
+    "home_workspace must be repos_root itself or lie outside it":
+        "home_workspace może być samym katalogiem repozytoriów (repos_root) albo leżeć poza nim, ale nie w środku",
     "Repository name is empty": "Pusta nazwa repozytorium (katalog domowy podaj jawnie jako ~)",
     "An agent needs an explicit repository or ~": "Agent wymaga jawnie podanego repozytorium albo ~ (katalog domowy)",
     # the Codex limit guard (hubi guard)
@@ -128,6 +129,13 @@ EXACT = {
     "Cloned origin does not match requested repository": "Origin sklonowanego repozytorium nie zgadza się z żądanym",
     "Invalid GitHub pagination response": "Nieprawidłowa odpowiedź stronicowania GitHub",
     "GitHub unavailable; showing saved catalogue": "GitHub niedostępny; pokazuję zapisaną listę",
+    "GitHub does not know who you are; run: gh auth login": "GitHub Cię nie rozpoznaje; zaloguj się: gh auth login",
+    "Repository name: letters without accents, digits, - _ . and no spaces":
+        "Nazwa repo: litery bez ogonków, cyfry, - _ . i bez spacji, na początku litera albo cyfra",
+    "Could not download Hubi from GitHub; nothing changed": "Nie udało się pobrać Hubi z GitHuba; nic nie zmieniono",
+    "Hubi is not installed; see the README": "Hubi nie jest zainstalowane; instalacja jest w README",
+    "The installed Hubi has changes that are not on GitHub; nothing changed. Update it from its own directory: make upgrade":
+        "Wgrane Hubi ma zmiany, których nie ma na GitHubie, więc nic nie zmieniono. Zaktualizuj je z jego katalogu: make upgrade",
     # inventory
     "Inconsistent metadata or generation; use reconcile": "Niespójne metadane lub generacja; użyj naprawy",
     "Session name/metadata mismatch": "Nazwa sesji nie zgadza się z metadanymi",
@@ -215,6 +223,11 @@ TEMPLATES = (
     ("Invalid lifecycle transition: {detail}", "Nieprawidłowe przejście cyklu życia: {detail}"),
     ("Atomic clone publish refused (errno {code}); nothing overwritten", "Publikacja klona odrzucona (errno {code}); niczego nie nadpisano"),
     ("GitHub clone failed (exit {code}): {detail}", "Klonowanie z GitHuba nie powiodło się (kod {code}): {detail}"),
+    ("GitHub already has a repository {name}", "Na GitHubie jest już repo {name}; wybierz inną nazwę"),
+    ("GitHub did not create the repository: {detail}", "GitHub nie utworzył repo: {detail}"),
+    ("GitHub did not answer in time; check whether {name} exists before trying again",
+     "GitHub nie odpowiedział na czas; zanim spróbujesz znowu, sprawdź (g), czy {name} już powstało"),
+    ("Created {name} on GitHub, but not downloaded: {cause}", "Repo {name} powstało na GitHubie, ale się nie pobrało: {cause}. Pobierz je z listy (g)"),
     ("Clone helper unavailable: {detail}", "Pomocnik klonowania niedostępny: {detail}"),
     ("Clone timed out after {seconds} s", "Klonowanie przerwane po {seconds} s (limit czasu)"),
     ("Unverified session {name}; inspect its exact identity manually (no surviving receipt)",
