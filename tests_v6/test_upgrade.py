@@ -200,6 +200,11 @@ class Upgrade(unittest.TestCase):
         def upgrade(*words):
             return sh(sys.executable, "-B", "tools/upgrade_v6.py", *words)
 
+        def update(**options):                              # `hubi update`, with this repository in GitHub's place
+            code = ("import sys; from hubi6 import update; from hubi6.config import Config; "
+                    f"sys.exit(update.run(Config.load(), url={str(source)!r}, **{options!r}))")
+            return sh(sys.executable, "-B", "-c", code)
+
         def cleanup():
             for w in app.runtime_snapshot().workloads:
                 if w.record.repo.path == str(path):
@@ -208,7 +213,7 @@ class Upgrade(unittest.TestCase):
             shutil.rmtree(source.parent, ignore_errors=True)
             bootstrap()
         self.addCleanup(cleanup)
-        sh("git", "init", "-q")
+        sh("git", "init", "-q", "-b", "main")
         first = commit("hubi6/__init__.py", "\n# one\n")
         self.assertEqual(sh(sys.executable, "tools/build_v6.py").returncode, 0)
         done = sh(sys.executable, "dist/hubi6/install.py", "install")
@@ -225,7 +230,12 @@ class Upgrade(unittest.TestCase):
         self.assertIn("claude upgrade praca: nie podaje, co robi", done.stdout)
         self.assertEqual((installed(), running()), (first, before))          # nothing was touched
 
-        done = upgrade("--now")
+        done = update()                                      # the same refusal, with its own advice
+        self.assertEqual(done.returncode, 3, done.stdout+done.stderr)
+        self.assertIn("hubi update --now", done.stdout)
+        self.assertEqual((installed(), running()), (first, before))
+
+        done = update(now=True)
         self.assertEqual(done.returncode, 0, done.stdout+done.stderr)
         self.assertIn(up.DONE, done.stdout)
         self.assertEqual(installed(), second)
@@ -248,7 +258,7 @@ class Upgrade(unittest.TestCase):
         self.assertNotEqual(installed(), broken)
         self.assertEqual((installed(), set(running())), (second, set(before)))
 
-        done = upgrade("--now", "--back")
+        done = update(now=True, back=True)
         self.assertEqual(done.returncode, 0, done.stdout+done.stderr)
         self.assertEqual((installed(), set(running())), (first, set(before)))
 

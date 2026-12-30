@@ -190,9 +190,10 @@ def positive_number(value, name):
 def home_workspace(value, home, repos):
     """The home workspace path ("" disables it); ~ (the default) means the account home.
 
-    It must lie outside repos_root, otherwise one path would be both a repository
-    and the plain home workspace. The default simply switches off in that case
-    (repos_root = "~"); an explicit setting is an error.
+    It may be repos_root itself (repositories kept right in ~): only directories
+    inside that root are repositories, never the root. Deeper inside, one path
+    could be both a repository and the plain home workspace: an explicit setting
+    there is an error, and the default switches off (repos_root = "/home").
     """
     explicit = value is not None
     value = "~" if value is None else value
@@ -209,9 +210,9 @@ def home_workspace(value, home, repos):
         path = path.resolve()
     except (OSError, RuntimeError) as e:
         raise HubiError("Invalid home_workspace path") from e
-    if path == repos or path.is_relative_to(repos):
+    if path != repos and path.is_relative_to(repos):
         if explicit:
-            raise HubiError("home_workspace must be outside repos_root")
+            raise HubiError("home_workspace must be repos_root itself or lie outside it")
         return None
     return path
 

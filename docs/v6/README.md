@@ -170,10 +170,10 @@ wording.
 Work that belongs to no repository (a persistent shell for general work on the
 machine, or an agent doing machine administration) runs in the home workspace,
 `home_workspace` in the configuration (default `~`, the account's passwd home;
-`""` disables it). It must lie outside `repos_root`, so that no path is both a
-repository and the plain home workspace: an explicit setting inside it is a
-configuration error, while the default simply switches off (for `repos_root =
-"~"`). In the dashboard `h` opens it, and `l`/`c`/`t` followed by
+`""` disables it). It may be `repos_root` itself (repositories kept right in
+`~`), but not a directory inside it, so that no path is both a repository and
+the plain home workspace: an explicit setting there is a configuration error,
+while the default simply switches off (for `repos_root = "/home"`). In the dashboard `h` opens it, and `l`/`c`/`t` followed by
 `h` starts a session there and attaches. The command line accepts `~` (or the
 directory itself) wherever it takes a repository. Only `hubi terminal` without a
 repository means the home workspace: an agent there acts on the whole home

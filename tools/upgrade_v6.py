@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hubi upgrades itself with one command: `git pull && make upgrade`.
+"""Hubi upgrades itself with one command: `hubi update`, or `git pull && make upgrade` in a checkout.
 
 The installer needs every session stopped. This stops them, installs, and starts
 each again in its own conversation:
@@ -123,6 +123,14 @@ def inherited():
     return [f"--property=UMask={launcher_umask():04o}"]+[f"--setenv={name}" for name in ALLOW_ENV+LOCALE_ENV+places if name in os.environ and name != "PATH"]
 
 
+def insist(back):
+    """The same command again, but not waiting for the sessions that work: going back must stay going back."""
+    words = ("--back " if back else "")+"--now"
+    if os.environ.get("HUBI_UPDATE"):
+        return "hubi update "+words
+    return f'make upgrade ARGS="{words}"' if back else "make upgrade ARGS="+words
+
+
 def own_scope():
     return Path("/proc/self/cgroup").read_text().strip().rpartition("/")[2]
 
@@ -180,7 +188,7 @@ def prepare(argv, root):
         print("Nic nie zatrzymano. Te sesje mają pracę w toku:")
         for name, why in busy:
             print(f"  {name}: {why}")
-        print("Poczekaj, aż skończą, albo dodaj ARGS=--now (ich bieżąca praca się urwie).")
+        print(f"Poczekaj, aż skończą, albo wpisz: {insist(args.back)} (ich bieżąca praca się urwie).")
         return 3
     # Copies: the checkout may change meanwhile, and "previous" is replaced on success only.
     shutil.rmtree(work/"next", ignore_errors=True)
@@ -360,7 +368,7 @@ def replace(work, own, now=False, extra=()):
         if down is None:
             say("BŁĄD: nie da się sprawdzić, które sesje działają; zajrzyj do menu Hubi")
         elif down:
-            say("BŁĄD: nie działają: "+", ".join(label(s) for s in down)+". Uruchom je w menu Hubi (r); powrót do poprzedniej wersji: make upgrade ARGS=--back")
+            say("BŁĄD: nie działają: "+", ".join(label(s) for s in down)+". Uruchom je w menu Hubi (r); powrót do poprzedniej wersji: hubi update --back")
         if failure or down or down is None:
             return 1
         say(f"Hubi {revision(installed)[:12]}, sesji z powrotem: {len(sessions)}. {DONE}")

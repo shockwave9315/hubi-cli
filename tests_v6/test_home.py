@@ -66,12 +66,18 @@ class HomeConfigTests(unittest.TestCase):
         self.assertEqual(self.load('home_workspace = "/srv"').home_workspace, Path("/srv").resolve())
         self.assertIsNone(self.load('home_workspace = ""').home_workspace)
 
-    def test_home_workspace_must_lie_outside_repos_root(self):
-        for text in ('repos_root = "/srv/r"\nhome_workspace = "/srv/r/x"', 'repos_root = "/srv/r"\nhome_workspace = "/srv/r"',
-                     'repos_root = "~"\nhome_workspace = "~"', 'home_workspace = "~/repos/alpha"'):
-            with self.subTest(text=text), self.assertRaisesRegex(HubiError, "outside repos_root"):
+    def test_home_workspace_is_never_inside_repos_root(self):
+        for text in ('repos_root = "/srv/r"\nhome_workspace = "/srv/r/x"', 'home_workspace = "~/repos/alpha"'):
+            with self.subTest(text=text), self.assertRaisesRegex(HubiError, "repos_root itself or lie outside"):
                 self.load(text)
-        self.assertIsNone(self.load('repos_root = "~"').home_workspace)    # the default switches off instead
+        above = f'repos_root = "{ACCOUNT_HOME.parent}"'
+        self.assertIsNone(self.load(above).home_workspace)                 # the default switches off instead
+
+    def test_repositories_kept_right_in_the_home_directory(self):
+        # A friend's setup: repos_root = "~" switched "bez repo" off with a message that blamed the configuration.
+        for text in ('repos_root = "~"', 'repos_root = "~"\nhome_workspace = "~"'):
+            with self.subTest(text=text):
+                self.assertEqual(self.load(text).home_workspace, ACCOUNT_HOME)
         self.assertEqual(self.load('repos_root = "~/code"\nhome_workspace = "~/scratch"').home_workspace, ACCOUNT_HOME/"scratch")
 
     def test_invalid_values_are_actionable_errors(self):
@@ -170,6 +176,17 @@ class HomeGitTests(unittest.TestCase):
         (self.root/"file").write_text("x")
         with self.assertRaises(HubiError):
             directory_reference(self.root/"file")
+
+    def test_the_repo_root_can_be_the_home_workspace(self):
+        git = Git(replace(self.c, home_workspace=self.repos), App(self.c).r)
+        home = git.home()
+        self.assertTrue(home.plain)
+        self.assertEqual(git.resolve(None), home)
+        self.assertEqual(git.resolve(str(self.repos)), home)
+        refs, errors = git.discover()
+        self.assertEqual(errors, [])
+        self.assertEqual([ref.path for ref in refs], [str(self.repos/"alpha")])     # the root is never listed as a repository
+        self.assertFalse(git.resolve("alpha").plain)
 
     def test_disabled_home_workspace(self):
         git = Git(replace(self.c, home_workspace=None), NoSubprocess())
@@ -275,7 +292,7 @@ class HomeMenuTests(unittest.TestCase):
         m, app = self.make(home=False)
         self.press(m, "h")
         self.assertEqual(m.ui.screen, "main")
-        self.assertIn("wyłączony", m.ui.message)
+        self.assertIn("wyłączona", m.ui.message)
         self.press(m, "t", "h")
         self.assertEqual(app.calls, [])
         main = "\n".join(menu.render(menu.frame_main(m.view, menu.Ui(), 64, 25, menu.UNICODE), menu.Theme(False), 64))

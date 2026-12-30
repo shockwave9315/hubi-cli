@@ -121,6 +121,51 @@ class GitHub:
         return [dict(repo, local_paths=origins.get(normalized_origin(repo["url"]), []),
                      local=bool(origins.get(normalized_origin(repo["url"])))) for repo in catalogue.repos]
 
+    def owner(self):
+        """Whose account a new repository goes to."""
+        if self.c.github_owner:
+            return self.c.github_owner
+        result = self.r.run(["gh", "api", "user", "--jq", ".login"], timeout=20, check=False)
+        login = result.stdout.strip()
+        if result.returncode and not re.search(r"auth|401", result.stderr or "", re.IGNORECASE):    # no network, say
+            raise HubiError("GitHub did not say whose account this is: "+safe_error(result.stderr or "gh returned no diagnostic"))
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", login, re.ASCII):
+            raise HubiError("GitHub does not know who you are; run: gh auth login")
+        return login
+
+    def new_name(self, name):
+        """A name GitHub takes unchanged and that is free in the workspace."""
+        name = name.strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", name, re.ASCII) or name.lower().endswith((".git", ".wiki")):
+            raise HubiError("Repository name: letters without accents, digits, - _ . and no spaces")
+        if os.path.lexists(self.c.repos/name):
+            raise HubiError("Destination exists; nothing overwritten")
+        return name
+
+    def create(self, name, private=True, owner=""):
+        """A new repository on GitHub with a README, cloned into the workspace."""
+        full = repo_name((owner or self.owner())+"/"+self.new_name(name))
+        try:
+            result = self.r.run(["gh", "repo", "create", full, "--private" if private else "--public", "--add-readme"],
+                                timeout=60, check=False)
+        except HubiError as e:
+            if "TimeoutExpired" in str(e):
+                raise HubiError(f"GitHub did not answer in time; check whether {full} exists before trying again") from e
+            raise
+        if result.returncode:
+            detail = safe_error(result.stderr or result.stdout or "gh returned no diagnostic")
+            if "already exists" in detail:
+                raise HubiError(f"GitHub already has a repository {full}")
+            raise HubiError(f"GitHub did not create the repository: {detail}")
+        self.cache.unlink(missing_ok=True)               # the saved list does not have it
+        for wait in (1, 3, 0):                          # GitHub may need a moment before it serves a new one
+            try:
+                return self.clone(full)
+            except HubiError as e:
+                failure = e
+                time.sleep(wait)
+        raise HubiError(f"Created {full} on GitHub, but not downloaded: {failure}")
+
     @contextmanager
     def clone_lock(self):
         self.c.prepare()
