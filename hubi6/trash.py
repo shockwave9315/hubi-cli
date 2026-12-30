@@ -21,11 +21,13 @@ class Trash:
         self.app, self.c, self.root = app, app.c, app.c.repos/TRASH
 
     def in_use(self, path):
-        """Hubi sessions in this repository, also ended ones whose last screen is still kept."""
+        """Hubi sessions in this repository or in an extra working tree of it, whose Git data is here;
+        also ended ones whose last screen is still kept."""
         s = self.app.runtime_snapshot()
         if not s.tmux_known or not s.systemd_known:
             raise HubiError("Runtime state UNKNOWN; inspect with: hubi doctor")
-        return [w for w in s.workloads if w.state != State.STOPPED and Path(w.record.repo.path).is_relative_to(path)]
+        return [w for w in s.workloads if w.state != State.STOPPED and
+                any(Path(p).is_relative_to(path) for p in (w.record.repo.path, w.record.repo.git_dir))]
 
     def check(self, ref):
         """Refuses what must not move; returns what is only on this computer, in words, [] when GitHub has it all."""
@@ -45,11 +47,13 @@ class Trash:
         trees = lines("worktree", "list", "--porcelain")
         if trees is not None:                          # the first is this one; "prunable" ones are gone already
             trees = trees[:max(0, sum(t.startswith("worktree ") for t in trees)-1-sum(t.startswith("prunable") for t in trees))]
+        ignored = lines("status", "--porcelain", "--ignored", "--untracked-files=normal")  # a whole directory counts as one
         head = [] if lines("rev-parse", "--verify", "--quiet", "HEAD") is None else ["HEAD"]       # none before the first commit
-        found = (("pliki spoza commitów", lines("status", "--porcelain", "--untracked-files=all")),
-                 ("niewysłane commity", lines("rev-list", *head, "--branches", "--not", "--remotes")),
+        found = (("poza commitami", lines("status", "--porcelain", "--untracked-files=all")),
+                 ("pomijane przez Gita", ignored and [line for line in ignored if line.startswith("!! ")]),
+                 ("niewysłane commity", lines("rev-list", *head, "--branches", "--tags", "--not", "--remotes")),
                  ("git stash", lines("stash", "list")),
-                 ("inne katalogi robocze", trees))
+                 ("inne worktree", trees))
         out = [f"{words}: {len(what)}" for words, what in found if what]
         if any(what is None for _, what in found):
             out.append("nie udało się sprawdzić wszystkiego")
@@ -107,5 +111,8 @@ class Trash:
         if os.path.lexists(destination):
             raise HubiError("Destination exists; nothing overwritten")
         self.move(source, destination)
-        source.parent.rmdir()
+        try:
+            source.parent.rmdir()
+        except OSError:                                # someone put more in there; the repository is back anyway
+            pass
         return destination

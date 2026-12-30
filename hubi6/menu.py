@@ -386,6 +386,9 @@ def rule(width, glyphs):
     return [(" "+glyphs.rule*max(0, width-2), "muted")]
 
 
+ANSWER = "q = TAK   inny klawisz = nie"
+
+
 def message_lines(ui, width, limit=3):
     """The status message, word-wrapped instead of being cut off."""
     if not ui.message:
@@ -399,6 +402,8 @@ def message_lines(ui, width, limit=3):
         else:
             current = candidate
     lines.append(current)
+    if ui.level == "confirm" and len(lines) > limit:     # a question may lose its middle, never its answer
+        lines[limit-1:] = ["…   "+ANSWER]
     return [[(" "+pad(line.strip(), width-2)+" " if ui.level == "confirm" else " "+line.strip(), ui.level)] for line in lines[:limit]]
 
 
@@ -965,7 +970,7 @@ class Menu:
     def confirm(self, question):
         """A deliberate single `q` on a silent, flushed terminal."""
         self.reader.settle()
-        self.say(f"{question}   q = TAK   inny klawisz = nie", "confirm")
+        self.say(f"{question}   {ANSWER}", "confirm")
         self.draw()
         key = self.reader.key()
         self.say("")
@@ -1161,7 +1166,7 @@ class Menu:
         trash, name = Trash(self.app), os.path.basename(ref.path)
         with self.busy("Sprawdzam, czego nie ma na GitHubie"+self.glyphs.more):
             only = trash.check(ref)
-        if not self.confirm(f"Przenieść {name} do kosza Hubi?"+(" UWAGA, tylko tutaj: "+", ".join(only)+"." if only else "")):
+        if not self.confirm(f"Przenieść {name} do kosza Hubi?"+(" Tylko tutaj: "+", ".join(only)+"." if only else "")):
             return self.say("Anulowano", "muted")
         trash.put(ref)
         self.ui.screen, self.ui.repo, self.ui.git, self.ui.cursor = "main", None, "", -1
@@ -1172,7 +1177,7 @@ class Menu:
             with self.busy("Sprawdzam repo na GitHubie"+self.glyphs.more):
                 full = self.github.deletable(ref.origin.removeprefix("github.com/"))
             self.refresh()
-            self.say(done, "ok")
+            self.say(done+". Na GitHubie zniknęłyby też issues, PR i commity, których tu nie pobrano.", "ok")
             self.draw()
             typed = self.ask_line(f"Skasować też z GitHuba, może na zawsze? Przepisz {full} (Enter = zostaw): ", destructive=True)
             if not (typed or "").strip():

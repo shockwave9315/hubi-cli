@@ -1184,14 +1184,26 @@ class ControllerTests(unittest.TestCase):
             m.open_repo(origin)
             for n, key in enumerate(keys):
                 self.later(key, .3+n*.8)
-            with patch.object(menu.Trash, "check", return_value=["pliki spoza commitów: 2"]), patch.object(menu.Trash, "put") as put, \
+            with patch.object(menu.Trash, "check", return_value=["poza commitami: 2"]), patch.object(menu.Trash, "put") as put, \
                     patch.object(m.github, "deletable", return_value="owner/alpha"), patch.object(m.github, "delete") as delete, self.subTest(keys=keys):
                 self.press(m, "k")
                 self.assertEqual(put.call_count, moved)
                 self.assertEqual(delete.call_args_list, [call("owner/alpha", typed)] if asked else [])
-                self.assertIn("pliki spoza commitów: 2", self.text(m))
+                self.assertIn("poza commitami: 2", self.text(m))
                 self.assertIn(words, m.ui.message)
                 self.assertEqual(m.ui.screen, "main" if moved else "repo")
+
+    def test_a_long_warning_never_hides_the_answer(self):
+        m, app = self.make()
+        only = ["poza commitami: 81", "pomijane przez Gita: 12", "niewysłane commity: 113", "git stash: 1", "inne worktree: 14"]
+        for name, whole in (("hubi-cli", True), ("a-very-long-repository-name-"*3, False)):
+            with patch.object(menu.Trash, "check", return_value=only), patch.object(m, "confirm", return_value=False) as confirm:
+                m.delete_repo(replace(ref("alpha"), path="/x/"+name))
+            ui = menu.Ui(message=confirm.call_args.args[0]+"   "+menu.ANSWER, level="confirm")
+            lines = [line[0][0] for line in menu.message_lines(ui, 64)]
+            self.assertEqual(len(lines), 3)
+            self.assertIn(menu.ANSWER, lines[-1])
+            self.assertEqual("inne worktree: 14" in " ".join(line.strip() for line in lines), whole)
 
     def test_a_github_refusal_leaves_the_repository_in_the_trash_and_says_why(self):
         m, app = self.make()

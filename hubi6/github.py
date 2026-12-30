@@ -169,7 +169,7 @@ class GitHub:
     def deletable(self, name):
         """The exact name of a repository this account may delete; asked fresh, never from the saved list."""
         name = repo_name(name)
-        result = self.r.run(["gh", "api", "repos/"+name, "--jq", "[.full_name, .permissions.admin]"], timeout=20, check=False)
+        result = self.r.run(["gh", "api", "--hostname", "github.com", "repos/"+name, "--jq", "[.full_name, .permissions.admin]"], timeout=20, check=False)
         if result.returncode:
             if "404" in (result.stderr or ""):
                 raise HubiError(f"GitHub has no repository {name} that you can see")
@@ -190,13 +190,13 @@ class GitHub:
         if typed.strip().lower() != repo_name(name).lower():
             raise HubiError("The name does not match; nothing deleted on GitHub")
         try:
-            result = self.r.run(["gh", "api", "--method", "DELETE", "repos/"+name], timeout=60, check=False)
+            result = self.r.run(["gh", "api", "--hostname", "github.com", "--method", "DELETE", "repos/"+name], timeout=60, check=False)
         except HubiError as e:
             if "TimeoutExpired" in str(e):
                 raise HubiError(f"GitHub did not answer in time; check whether {name} is still there") from e
             raise
         if result.returncode:
-            if "delete_repo" in (result.stderr or "") or "403" in (result.stderr or ""):
+            if "delete_repo" in (result.stderr or ""):    # gh names the missing scope; another 403 is a rule of the owner's
                 raise HubiError("GitHub does not let this login delete repositories; run once: gh auth refresh -s delete_repo")
             raise HubiError("GitHub did not delete the repository: "+safe_error(result.stderr or "gh returned no diagnostic"))
         self.cache.unlink(missing_ok=True)

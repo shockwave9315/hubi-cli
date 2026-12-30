@@ -45,8 +45,8 @@ class Deleting(unittest.TestCase):
     def ref(self, name="alpha"):
         return self.app.git.resolve(name)
 
-    def session(self, path, state=State.RUNNING):
-        return N(state=state, record=N(repo=N(path=str(path))))
+    def session(self, path, state=State.RUNNING, git_dir=""):
+        return N(state=state, record=N(repo=N(path=str(path), git_dir=str(git_dir or Path(path)/".git"))))
 
     def test_it_says_what_github_does_not_have(self):
         self.assertEqual(self.trash.check(self.ref()), [])
@@ -62,8 +62,25 @@ class Deleting(unittest.TestCase):
         for name in ("new", "folder/a", "folder/b"):
             (self.path/name).write_text("x")
         self.git("worktree", "add", "-q", "--detach", str(self.root/"extra"))
-        self.assertEqual(self.trash.check(self.ref()), ["pliki spoza commitów: 3", "niewysłane commity: 3", "git stash: 1",
-                                                        "inne katalogi robocze: 1"])
+        self.assertEqual(self.trash.check(self.ref()), ["poza commitami: 3", "niewysłane commity: 3", "git stash: 1",
+                                                        "inne worktree: 1"])
+
+    def test_ignored_files_and_commits_only_a_tag_holds_are_said_too(self):
+        (self.path/".gitignore").write_text(".env\nnode_modules/\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-q", "-m", "ignore")
+        self.git("push", "-q", "origin", "main")
+        self.assertEqual(self.trash.check(self.ref()), [])
+        (self.path/".env").write_text("only here")
+        (self.path/"node_modules").mkdir()
+        for name in "abc":
+            (self.path/"node_modules"/name).write_text("x")
+        self.assertEqual(self.trash.check(self.ref()), ["pomijane przez Gita: 2"])
+        self.git("checkout", "-q", "--detach")
+        self.git("commit", "-q", "--allow-empty", "-m", "tagged")
+        self.git("tag", "only-here")
+        self.git("checkout", "-q", "main")
+        self.assertEqual(self.trash.check(self.ref()), ["pomijane przez Gita: 2", "niewysłane commity: 1"])
 
     def test_a_repository_without_commits_or_a_damaged_one_can_go_too(self):
         empty = self.repos/"empty"
@@ -87,6 +104,10 @@ class Deleting(unittest.TestCase):
         self.assertEqual(self.trash.undo("alpha"), self.path)
         self.assertEqual(((self.path/".env").read_text(), self.path.stat().st_ino), ("only here", inode))
         self.assertEqual((self.trash.list(), list((self.repos/TRASH).iterdir())), ([], []))
+        place = self.trash.put(self.ref())
+        (place.parent/"note").write_text("x")                        # someone else's file does not spoil it
+        self.assertEqual(self.trash.undo("alpha"), self.path)
+        self.assertTrue((self.path/".env").exists() and (place.parent/"note").exists())
 
     def test_undo_takes_the_newest_and_never_overwrites(self):
         with patch("hubi6.trash.time.strftime", return_value="20260101-100000-"):
@@ -116,8 +137,10 @@ class Deleting(unittest.TestCase):
         self.git("worktree", "add", "-q", "--detach", str(self.repos/"extra"))
         with self.assertRaisesRegex(HubiError, "extra working tree"):
             self.trash.check(self.ref("extra"))
-        for path, state in ((self.path, State.RUNNING), (self.path, State.EXITED), (inner, State.RUNNING)):
-            self.workloads = [self.session(path, state)]
+        extra = self.repos/"extra"                           # Git there stops without this repository
+        for path, state, git_dir in ((self.path, State.RUNNING, ""), (self.path, State.EXITED, ""), (inner, State.RUNNING, ""),
+                                     (extra, State.RUNNING, self.ref("extra").git_dir)):
+            self.workloads = [self.session(path, state, git_dir)]
             with self.assertRaisesRegex(HubiError, "session is open"):
                 self.trash.check(self.ref())
         self.workloads = [self.session(self.repos/"alpha2"), self.session(self.path, State.STOPPED)]

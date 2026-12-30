@@ -236,6 +236,7 @@ def delete(app, args):
             return 0
     gh = GitHub(app)
     name = gh.deletable(name)
+    print("Z GitHuba znikną też issues, PR i commity, których tu nie pobrano, a przy prywatnym repo także jego forki.")
     gh.delete(name, typed(f"Skasować {name} z GitHuba? Tego możesz nie cofnąć. Przepisz {name}: "))
     print(f"Skasowano na GitHubie: {name}")
     return 0

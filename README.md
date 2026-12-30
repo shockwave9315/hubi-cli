@@ -257,13 +257,15 @@ pokazuje `hubi POLECENIE --help`.
 
 `hubi delete NAZWA` albo `k` w widoku repo przenosi katalog do kosza
 `~/repos/.hubi6-kosz`, razem z niezacommitowanymi zmianami i plikami pomijanymi
-przez Gita. Przed pytaniem widać, czego nie ma na GitHubie. Hubi odmawia, gdy w
+przez Gita. Przed pytaniem widać, czego nie ma na GitHubie (pomijany katalog, np.
+`node_modules`, liczy się jako jeden). Hubi odmawia, gdy w
 repo jest otwarta sesja. `hubi delete --undo NAZWA` przywraca repo na miejsce.
 Kosza Hubi nigdy nie opróżnia i zajmuje on miejsce na dysku: gdy go nie
 potrzebujesz, usuń ten katalog sam.
 
 Na GitHubie repo zostaje, dopóki nie przepiszesz jego pełnej nazwy (pytanie w menu
-albo `--github`). Tego możesz nie cofnąć. `gh` potrzebuje do tego osobnego prawa,
+albo `--github`). Tego możesz nie cofnąć: znikną też issues, PR i commity, których tu
+nie pobrano, a przy prywatnym repo także jego forki. `gh` potrzebuje do tego osobnego prawa,
 które dostaje potem każdy program na tym koncie: `gh auth refresh -s delete_repo`.
 Kasowanie wymaga człowieka przy terminalu: skrypt ani agent bez terminala go nie zrobi.
 
