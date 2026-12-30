@@ -1184,12 +1184,12 @@ class ControllerTests(unittest.TestCase):
             m.open_repo(origin)
             for n, key in enumerate(keys):
                 self.later(key, .3+n*.8)
-            with patch.object(menu.Trash, "check", return_value=["zmienione pliki: 2"]), patch.object(menu.Trash, "put") as put, \
+            with patch.object(menu.Trash, "check", return_value=["pliki spoza commitów: 2"]), patch.object(menu.Trash, "put") as put, \
                     patch.object(m.github, "deletable", return_value="owner/alpha"), patch.object(m.github, "delete") as delete, self.subTest(keys=keys):
                 self.press(m, "k")
                 self.assertEqual(put.call_count, moved)
                 self.assertEqual(delete.call_args_list, [call("owner/alpha", typed)] if asked else [])
-                self.assertIn("zmienione pliki: 2", self.text(m))
+                self.assertIn("pliki spoza commitów: 2", self.text(m))
                 self.assertIn(words, m.ui.message)
                 self.assertEqual(m.ui.screen, "main" if moved else "repo")
 

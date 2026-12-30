@@ -46,7 +46,7 @@ class Trash:
         if trees is not None:                          # the first is this one; "prunable" ones are gone already
             trees = trees[:max(0, sum(t.startswith("worktree ") for t in trees)-1-sum(t.startswith("prunable") for t in trees))]
         head = [] if lines("rev-parse", "--verify", "--quiet", "HEAD") is None else ["HEAD"]       # none before the first commit
-        found = (("zmienione pliki", lines("status", "--porcelain")),
+        found = (("pliki spoza commitów", lines("status", "--porcelain", "--untracked-files=all")),
                  ("niewysłane commity", lines("rev-list", *head, "--branches", "--not", "--remotes")),
                  ("git stash", lines("stash", "list")),
                  ("inne katalogi robocze", trees))

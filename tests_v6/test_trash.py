@@ -58,9 +58,11 @@ class Deleting(unittest.TestCase):
         (self.path/"kept").write_text("x")
         self.git("add", "kept")
         self.git("stash")
-        (self.path/"new").write_text("x")
+        (self.path/"folder").mkdir()                          # a whole untracked directory counts file by file
+        for name in ("new", "folder/a", "folder/b"):
+            (self.path/name).write_text("x")
         self.git("worktree", "add", "-q", "--detach", str(self.root/"extra"))
-        self.assertEqual(self.trash.check(self.ref()), ["zmienione pliki: 1", "niewysłane commity: 3", "git stash: 1",
+        self.assertEqual(self.trash.check(self.ref()), ["pliki spoza commitów: 3", "niewysłane commity: 3", "git stash: 1",
                                                         "inne katalogi robocze: 1"])
 
     def test_a_repository_without_commits_or_a_damaged_one_can_go_too(self):
