@@ -11,6 +11,7 @@ import sys
 import termios
 import time
 import tokenize
+from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
 
@@ -792,7 +793,7 @@ class GuardMenuTests(unittest.TestCase):
             self.assertEqual(m.ui.message, "Anulowano", key)
         self.assertEqual(m.guard.calls, [])
         shown = []
-        m.say = lambda text, level="muted": shown.append(text)
+        m.say = lambda text, level="muted", answer="": shown.append(text)
         m.reader.keys = ["x"]
         m.handle("z")
         self.assertTrue(any("Jest w pauzie: nikt nie wyśle Codexowi „wznów”." in text for text in shown), shown)
@@ -1193,17 +1194,30 @@ class ControllerTests(unittest.TestCase):
                 self.assertIn(words, m.ui.message)
                 self.assertEqual(m.ui.screen, "main" if moved else "repo")
 
-    def test_a_long_warning_never_hides_the_answer(self):
+    def test_a_question_too_long_for_the_screen_keeps_its_own_keys(self):
         m, app = self.make()
+        shown = []
+        def key(*_):                                          # what a person sees at the moment of the question
+            for width in (30, 40, 64, 100):
+                shown.append((width, " ".join(line[0][0].strip() for line in menu.message_lines(m.ui, width))))
         only = ["poza commitami: 81", "pomijane przez Gita: 12", "niewysłane commity: 113", "git stash: 1", "inne worktree: 14"]
-        for name, whole in (("hubi-cli", True), ("a-very-long-repository-name-"*3, False)):
-            with patch.object(menu.Trash, "check", return_value=only), patch.object(m, "confirm", return_value=False) as confirm:
-                m.delete_repo(replace(ref("alpha"), path="/x/"+name))
-            ui = menu.Ui(message=confirm.call_args.args[0]+"   "+menu.ANSWER, level="confirm")
-            lines = [line[0][0] for line in menu.message_lines(ui, 64)]
-            self.assertEqual(len(lines), 3)
-            self.assertIn(menu.ANSWER, lines[-1])
-            self.assertEqual("inne worktree: 14" in " ".join(line.strip() for line in lines), whole)
+        busy = SimpleNamespace(id="x", clients=2, state=State.ATTACHED, name="claude/z-bardzo-dluga-nazwa-sesji")
+        name = "hubinet-ops-next-i-jeszcze-troche"
+        with patch.object(m.reader, "key", side_effect=key), patch.object(menu.Trash, "check", return_value=only), \
+                patch.object(m, "ask_line", return_value=name), patch.object(m.github, "new_name", return_value=name), \
+                patch.object(m.github, "owner", return_value="shockwave9315"), patch.object(m, "attach"):
+            for ask, keys in ((lambda: m.delete_repo(ref("alpha")), "q = TAK inny klawisz = nie"),
+                              (m.new_repo, "q = prywatne p = publiczne inny klawisz = nie"),
+                              (lambda: m.enter(busy), "s = dołącz obok o = przejmij v = podgląd")):
+                shown.clear()
+                ask()
+                self.assertEqual(m.ui.message, "Anulowano")
+                self.assertEqual(m.ui.answer, "")
+                for width, text in shown:
+                    with self.subTest(keys=keys, width=width):
+                        self.assertTrue(" ".join(text.split()).endswith(keys), text)
+        ui = menu.Ui(message="Przenieść hubi-cli do kosza Hubi? Tylko tutaj: "+", ".join(only)+".", level="confirm", answer="q = TAK   inny klawisz = nie")
+        self.assertIn("inne worktree: 14.", " ".join(line[0][0].strip() for line in menu.message_lines(ui, 64)))  # whole on a usual screen
 
     def test_a_github_refusal_leaves_the_repository_in_the_trash_and_says_why(self):
         m, app = self.make()
