@@ -117,6 +117,38 @@ class GitHubTests(unittest.TestCase):
             self.gh.create("fresh")
         self.assertEqual((len(self.created()), clone.call_count), (1, 3))       # created once, downloaded again
 
+    def answer(self, code, stdout="", stderr=""):
+        return patch.object(self.r, "run", return_value=subprocess.CompletedProcess([], code, stdout, stderr))
+
+    def test_what_may_be_deleted_is_asked_fresh(self):
+        with self.answer(0, '["Owner/Repo",true]\n') as run:
+            self.assertEqual(self.gh.deletable("owner/repo"), "Owner/Repo")
+        self.assertEqual(run.call_args.args[0][:5], ["gh", "api", "--hostname", "github.com", "repos/owner/repo"])       # never GH_HOST
+        for code, out, err, words in ((0, '["owner/new",true]', "", "now called owner/new"), (0, '["owner/repo",false]', "", "may not delete"),
+                                      (0, '["owner/repo",null]', "", "may not delete"), (0, "[]", "", "metadata"),
+                                      (1, "", "gh: Not Found (HTTP 404)", "no repository"), (1, "", "error connecting", "did not answer")):
+            with self.answer(code, out, err), self.subTest(words=words), self.assertRaisesRegex(HubiError, words):
+                self.gh.deletable("owner/repo")
+
+    def test_github_deletes_only_the_name_typed_in_full(self):
+        self.gh.list()
+        self.assertTrue(self.gh.cache.exists())
+        for typed in ("", "repo", "tak", "owner/other", "q"):
+            with self.answer(0) as run, self.assertRaisesRegex(HubiError, "does not match"):
+                self.gh.delete("owner/repo", typed)
+            run.assert_not_called()
+        for err, words in (('This API operation needs the "delete_repo" scope', "gh auth refresh -s delete_repo"),
+                           ("Organization members cannot delete repositories (HTTP 403)", "did not delete.*Organization"), ("HTTP 500", "did not delete")):
+            with self.answer(1, "", err), self.assertRaisesRegex(HubiError, words):
+                self.gh.delete("owner/repo", "owner/repo")
+        with patch.object(self.r, "run", side_effect=HubiError("gh: TimeoutExpired")), self.assertRaisesRegex(HubiError, "still there"):
+            self.gh.delete("owner/repo", "owner/repo")
+        self.assertTrue(self.gh.cache.exists())
+        with self.answer(0) as run:
+            self.gh.delete("Owner/Repo", " owner/repo ")
+        self.assertEqual(run.call_args.args[0], ["gh", "api", "--hostname", "github.com", "--method", "DELETE", "repos/Owner/Repo"])
+        self.assertFalse(self.gh.cache.exists())
+
     def test_accessible_collaborator_and_org_pagination(self):
         gh = GitHub(App(replace(self.c, github_owner=""), self.r))
         original = self.r.run
