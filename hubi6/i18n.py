@@ -44,7 +44,8 @@ EXACT = {
     "Codex is running; close every Codex session first": "Codex działa; najpierw zamknij wszystkie sesje Codexa",
     "Codex update in progress; try again in a minute": "Trwa aktualizacja Codexa; spróbuj za minutę",
     "Another Codex update or start holds the lock": "Trwa inna aktualizacja albo start Codexa; spróbuj za chwilę",
-    "Home workspace is disabled in the configuration": "Praca bez repo jest wyłączona: w ~/.config/hubi6/config.toml ustaw home_workspace = \"~\"",
+    "Home workspace is disabled in the configuration": 
+        "Praca bez repo jest wyłączona. W ~/.config/hubi6/config.toml usuń home_workspace = \"\" albo wskaż w nim katalog poza repos_root",
     "Home workspace is unavailable": "Katalog domowy (bez repo) jest niedostępny",
     "Home workspace is not a directory": "Katalog domowy (bez repo) nie jest katalogiem",
     "Home workspace changed or is not the configured one": "Katalog domowy zmienił się albo nie jest tym z konfiguracji",
@@ -224,6 +225,7 @@ TEMPLATES = (
     ("Atomic clone publish refused (errno {code}); nothing overwritten", "Publikacja klona odrzucona (errno {code}); niczego nie nadpisano"),
     ("GitHub clone failed (exit {code}): {detail}", "Klonowanie z GitHuba nie powiodło się (kod {code}): {detail}"),
     ("GitHub already has a repository {name}", "Na GitHubie jest już repo {name}; wybierz inną nazwę"),
+    ("GitHub did not say whose account this is: {detail}", "GitHub nie podał, czyje to konto: {detail}"),
     ("GitHub did not create the repository: {detail}", "GitHub nie utworzył repo: {detail}"),
     ("GitHub did not answer in time; check whether {name} exists before trying again",
      "GitHub nie odpowiedział na czas; zanim spróbujesz znowu, sprawdź (g), czy {name} już powstało"),

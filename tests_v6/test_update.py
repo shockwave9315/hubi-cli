@@ -8,10 +8,11 @@ import time
 import unittest
 from unittest.mock import patch
 
-from hubi6 import update
+from hubi6 import cli, update
 from hubi6.config import Config
 from hubi6.core.model import HubiError
 from hubi6.storage import atomic_json
+from tools import upgrade_v6
 
 # A stand-in for the new version's tool: it writes down how it was called.
 TOOL = """import os, sys
@@ -106,6 +107,19 @@ class Update(unittest.TestCase):
         self.install("f"*40)
         self.assertEqual(update.run(self.c, back=True, url=str(self.root/"nowhere")), 3)
         self.assertTrue(self.seen.read_text().startswith("--back|"))
+
+    def test_going_back_can_also_not_wait_and_is_never_advised_as_an_update(self):
+        for words, now, back in (([], False, False), (["--now"], True, False), (["--back"], False, True), (["--now", "--back"], True, True)):
+            args = cli.parser().parse_args(["update", *words])
+            self.assertEqual((args.now, args.back), (now, back))
+            with patch.object(update, "run", return_value=0) as run:
+                self.assertEqual(cli.execute(args), 0)
+            self.assertEqual(run.call_args.args[1:], (now, back))
+        self.assertEqual((upgrade_v6.insist(False), upgrade_v6.insist(True)), ("make upgrade ARGS=--now", 'make upgrade ARGS="--back --now"'))
+        with patch.dict(os.environ, HUBI_UPDATE="1"):
+            self.assertEqual((upgrade_v6.insist(False), upgrade_v6.insist(True)), ("hubi update --now", "hubi update --back --now"))
+            for back in (False, True):                               # what it advises is what the parser takes
+                self.assertEqual(cli.parser().parse_args(upgrade_v6.insist(back).split()[1:]).back, back)
 
     def test_a_failed_download_changes_nothing(self):
         self.install(self.first)

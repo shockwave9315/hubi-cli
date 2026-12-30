@@ -138,7 +138,7 @@ Tekst wpisany i niewysłany przepada, tak samo budziki i czekania ustawione prze
 sesję (np. „sprawdź za godzinę”): tego Hubi nie widzi, więc przypomnij jej o nich.
 
 - `hubi update --now`: nie czekaj na pracujące sesje, ich bieżąca praca się urwie
-- `hubi update --back`: wróć do wersji sprzed ostatniej aktualizacji
+- `hubi update --back`: wróć do wersji sprzed ostatniej aktualizacji (`--back --now`: bez czekania)
 
 Nic nie wgrywa się samo. Otwarte menu co kilka godzin pyta GitHuba o numer
 najnowszej wersji i niczego przy tym nie wysyła. Własne zmiany w kodzie Hubi

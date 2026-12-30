@@ -168,9 +168,8 @@ def parser():
                        description="Pobiera najnowszą wersję z GitHuba, zatrzymuje sesje na chwilę, wgrywa ją i uruchamia każdą sesję w jej rozmowie. "
                                    "Gdy któraś sesja pracuje, nic nie zatrzymuje. Nieudane wgranie samo przywraca poprzednią wersję.",
                        epilog="Kody wyjścia: 0 = wgrano albo masz już najnowszą; 3 = któraś sesja pracuje, nic nie zmieniono; inny = błąd.")
-    act = c.add_mutually_exclusive_group()
-    act.add_argument("--now", action="store_true", help="nie czekaj na sesje, które pracują (ich bieżąca praca się urwie)")
-    act.add_argument("--back", action="store_true", help="wróć do wersji sprzed ostatniej aktualizacji")
+    c.add_argument("--now", action="store_true", help="nie czekaj na sesje, które pracują (ich bieżąca praca się urwie)")
+    c.add_argument("--back", action="store_true", help="wróć do wersji sprzed ostatniej aktualizacji (można razem z --now)")
     c = sub.add_parser("github", help="repozytoria na GitHubie")
     g = c.add_subparsers(dest="github_command", required=True, parser_class=polish)
     ls = g.add_parser("list", help="lista repozytoriów")

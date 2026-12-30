@@ -125,7 +125,10 @@ class GitHub:
         """Whose account a new repository goes to."""
         if self.c.github_owner:
             return self.c.github_owner
-        login = self.r.run(["gh", "api", "user", "--jq", ".login"], timeout=20, check=False).stdout.strip()
+        result = self.r.run(["gh", "api", "user", "--jq", ".login"], timeout=20, check=False)
+        login = result.stdout.strip()
+        if result.returncode and not re.search(r"auth|401", result.stderr or "", re.IGNORECASE):    # no network, say
+            raise HubiError("GitHub did not say whose account this is: "+safe_error(result.stderr or "gh returned no diagnostic"))
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", login, re.ASCII):
             raise HubiError("GitHub does not know who you are; run: gh auth login")
         return login

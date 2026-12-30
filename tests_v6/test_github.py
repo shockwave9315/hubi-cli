@@ -91,6 +91,10 @@ class GitHubTests(unittest.TestCase):
     def test_the_account_comes_from_gh_when_the_configuration_names_none(self):
         gh = GitHub(App(replace(self.c, github_owner=""), self.r))
         self.assertEqual(gh.owner(), "person")
+        for stderr, words in (("To get started with GitHub CLI, please run:  gh auth login", "gh auth login"), ("error connecting to api.github.com", "error connecting")):
+            with patch.object(self.r, "run", return_value=subprocess.CompletedProcess([], 1, "", stderr)), \
+                    self.assertRaisesRegex(HubiError, "GitHub did not say .*"+words if "error" in stderr else words):
+                gh.owner()
 
     def test_a_bad_or_taken_name_is_refused_before_github_hears_of_it(self):
         (self.c.repos/"mine").mkdir(parents=True)

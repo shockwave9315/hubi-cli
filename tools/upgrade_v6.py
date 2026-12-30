@@ -123,6 +123,14 @@ def inherited():
     return [f"--property=UMask={launcher_umask():04o}"]+[f"--setenv={name}" for name in ALLOW_ENV+LOCALE_ENV+places if name in os.environ and name != "PATH"]
 
 
+def insist(back):
+    """The same command again, but not waiting for the sessions that work: going back must stay going back."""
+    words = ("--back " if back else "")+"--now"
+    if os.environ.get("HUBI_UPDATE"):
+        return "hubi update "+words
+    return f'make upgrade ARGS="{words}"' if back else "make upgrade ARGS="+words
+
+
 def own_scope():
     return Path("/proc/self/cgroup").read_text().strip().rpartition("/")[2]
 
@@ -180,8 +188,7 @@ def prepare(argv, root):
         print("Nic nie zatrzymano. Te sesje mają pracę w toku:")
         for name, why in busy:
             print(f"  {name}: {why}")
-        again = "wpisz: hubi update --now" if os.environ.get("HUBI_UPDATE") else "dodaj ARGS=--now"
-        print(f"Poczekaj, aż skończą, albo {again} (ich bieżąca praca się urwie).")
+        print(f"Poczekaj, aż skończą, albo wpisz: {insist(args.back)} (ich bieżąca praca się urwie).")
         return 3
     # Copies: the checkout may change meanwhile, and "previous" is replaced on success only.
     shutil.rmtree(work/"next", ignore_errors=True)

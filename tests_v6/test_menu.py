@@ -1188,6 +1188,16 @@ class ControllerTests(unittest.TestCase):
                     self.assertEqual(m.handle("u"), code)
                 self.assertEqual(run.call_count, key == b"q")
 
+    def test_a_failed_update_comes_back_to_the_menu_with_a_reason(self):
+        for error, words in ((HubiError("Hubi is not installed; see the README"), "nie jest"), (OSError(28, "No space left on device"), "No space left")):
+            m, app = self.make()
+            self.later(b"q")
+            self.later(b"\n", .7)
+            out = io.StringIO()
+            with patch.object(menu.update, "run", side_effect=error), patch("sys.stdout", out):
+                self.assertIsNone(m.handle("u"))
+            self.assertIn(words, out.getvalue())
+
     def test_the_menu_that_was_replaced_starts_the_new_one(self):
         class Terminal:
             fd = 0

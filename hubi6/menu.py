@@ -1163,6 +1163,8 @@ class Menu:
                 update.run(self.app.c)
             except HubiError as e:
                 print(pl(e))
+            except OSError as e:                      # a full disk, say; the tool itself undoes what it began
+                print("Nie udało się pobrać nowej wersji: "+(e.strerror or type(e).__name__))
             self.reader.settle()
             self.reader.prompt("\nEnter = wróć do menu ")
         finally:

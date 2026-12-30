@@ -116,6 +116,7 @@ def run(c, now=False, back=False, url=URL):
         raise HubiError("Hubi is not installed; see the README")
     source = c.cache_base/"upgrade"/"source"
     if not back or not (source/"tools/upgrade_v6.py").is_file():
+        print("Pobieram najnowszą wersję z GitHuba…", flush=True)
         source = fetch(c, url)
     if not back:
         head = git("rev-parse", "HEAD", cwd=source, timeout=20).stdout.strip()
