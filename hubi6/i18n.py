@@ -133,6 +133,17 @@ EXACT = {
     "GitHub does not know who you are; run: gh auth login": "GitHub Cię nie rozpoznaje; zaloguj się: gh auth login",
     "Repository name: letters without accents, digits, - _ . and no spaces":
         "Nazwa repo: litery bez ogonków, cyfry, - _ . i bez spacji, na początku litera albo cyfra",
+    "Only a repository directly in the repository directory can be deleted":
+        "Skasować można tylko repo leżące wprost w katalogu repozytoriów",
+    "This is an extra working tree of another repository; remove it with: git worktree remove":
+        "To dodatkowy katalog roboczy innego repo; usuń go przez: git worktree remove",
+    "A session is open in this repository; stop it first": "W tym repo jest otwarta sesja; najpierw ją zatrzymaj (d w menu)",
+    "The name does not match; nothing deleted on GitHub": "Nazwa się nie zgadza; na GitHubie nic nie skasowano",
+    "GitHub does not let this login delete repositories; run once: gh auth refresh -s delete_repo":
+        "GitHub nie pozwala temu logowaniu kasować repo; na GitHubie nic nie skasowano. Wpisz raz: gh auth refresh -s delete_repo",
+    "Runtime state UNKNOWN; inspect with: hubi doctor": "Stan sesji jest nieznany; sprawdź: hubi doctor",
+    "Deleting needs a person at a terminal": "Kasowanie trzeba potwierdzić w terminalu; nic nie skasowano",
+    "Give a repository name, --list or --undo": "Podaj nazwę repo albo --list",
     "Could not download Hubi from GitHub; nothing changed": "Nie udało się pobrać Hubi z GitHuba; nic nie zmieniono",
     "Hubi is not installed; see the README": "Hubi nie jest zainstalowane; instalacja jest w README",
     "The installed Hubi has changes that are not on GitHub; nothing changed. Update it from its own directory: make upgrade":
@@ -226,6 +237,14 @@ TEMPLATES = (
     ("GitHub clone failed (exit {code}): {detail}", "Klonowanie z GitHuba nie powiodło się (kod {code}): {detail}"),
     ("GitHub already has a repository {name}", "Na GitHubie jest już repo {name}; wybierz inną nazwę"),
     ("GitHub did not say whose account this is: {detail}", "GitHub nie podał, czyje to konto: {detail}"),
+    ("Could not move the repository; it is at {path}", "Nie udało się przenieść repo; leży w {path}"),
+    ("No repository {name} in the trash; see: hubi delete --list", "W koszu nie ma repo {name}; zobacz: hubi delete --list"),
+    ("GitHub has no repository {name} that you can see", "Na GitHubie nie widać repo {name}"),
+    ("GitHub did not answer about the repository: {detail}", "GitHub nie odpowiedział w sprawie repo: {detail}"),
+    ("The repository {name} is now called {other}; delete it by that name", "Repo {name} nazywa się teraz {other}; skasuj je pod tą nazwą"),
+    ("You may not delete {name} on GitHub", "Nie masz prawa skasować {name} na GitHubie"),
+    ("GitHub did not answer in time; check whether {name} is still there", "GitHub nie odpowiedział na czas; sprawdź (g), czy {name} jeszcze tam jest"),
+    ("GitHub did not delete the repository: {detail}", "GitHub nie skasował repo: {detail}"),
     ("GitHub did not create the repository: {detail}", "GitHub nie utworzył repo: {detail}"),
     ("GitHub did not answer in time; check whether {name} exists before trying again",
      "GitHub nie odpowiedział na czas; zanim spróbujesz znowu, sprawdź (g), czy {name} już powstało"),

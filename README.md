@@ -179,6 +179,7 @@ Ominięcie menu: `ssh -t HOST 'HUBI_NOAUTO=1 bash -il'`.
 | `r` | widok repozytorium i `git status` |
 | `n` | nowe repo: na GitHubie i w katalogu roboczym |
 | `g` | repozytoria na GitHubie, klonowanie |
+| `k` | w widoku repo (`r`): skasuj je do kosza Hubi; z GitHuba tylko po przepisaniu nazwy |
 | `u` | wgraj najnowsze Hubi z GitHuba, sesje wracają same |
 | `s` | strażnik limitu Codexa (tylko gdy jest skonfigurowany) |
 | `?` | pomoc |
@@ -236,6 +237,7 @@ hubi inspect ID               # szczegóły (JSON)
 hubi send TYP REPO [NAZWA] -m TEKST  # wyślij wiadomość do sesji po nazwie
 hubi pane TYP REPO [NAZWA]    # panel tmux działającej sesji, np. %14
 hubi new NAZWA                # nowe repo na GitHubie i w ~/repos (prywatne; --public = publiczne)
+hubi delete NAZWA             # repo do kosza Hubi (--undo cofa, --list pokazuje, --github kasuje też na GitHubie)
 hubi github list              # repozytoria na GitHubie
 hubi search TEKST             # szukaj w dawnych rozmowach Claude i Codexa
 hubi usage                    # która sesja ile zużywa i na co (--days N)
@@ -250,6 +252,20 @@ Brak `REPO` oznacza katalog domowy tylko w `hubi terminal`: agent (`claude`,
 `codex`) działa tam na całym katalogu domowym, więc wymaga jawnego `~`, a puste
 `$REPO` w skrypcie kończy się błędem. Opcje każdego polecenia
 pokazuje `hubi POLECENIE --help`.
+
+### Kasowanie repo
+
+`hubi delete NAZWA` albo `k` w widoku repo przenosi katalog do kosza
+`~/repos/.hubi6-kosz`, razem z niezacommitowanymi zmianami i plikami pomijanymi
+przez Gita. Przed pytaniem widać, czego nie ma na GitHubie. Hubi odmawia, gdy w
+repo jest otwarta sesja. `hubi delete --undo NAZWA` przywraca repo na miejsce.
+Kosza Hubi nigdy nie opróżnia i zajmuje on miejsce na dysku: gdy go nie
+potrzebujesz, usuń ten katalog sam.
+
+Na GitHubie repo zostaje, dopóki nie przepiszesz jego pełnej nazwy (pytanie w menu
+albo `--github`). Tego możesz nie cofnąć. `gh` potrzebuje do tego osobnego prawa,
+które dostaje potem każdy program na tym koncie: `gh auth refresh -s delete_repo`.
+Kasowanie wymaga człowieka przy terminalu: skrypt ani agent bez terminala go nie zrobi.
 
 ### Sesje Claude: nazwa, rola i rozmowy bez wklejania
 

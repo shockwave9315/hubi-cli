@@ -5,6 +5,7 @@ import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import re
 import subprocess
 import sys
 import traceback
@@ -164,6 +165,14 @@ def parser():
                        description="Tworzy repozytorium na Twoim koncie GitHub (z README) i pobiera je do katalogu roboczego. Wypisuje ścieżkę.")
     c.add_argument("name", metavar="NAZWA", help="litery bez ogonków, cyfry, - _ .")
     c.add_argument("--public", action="store_true", help="publiczne (bez tego: prywatne)")
+    c = sub.add_parser("delete", help="skasuj repozytorium: z dysku do kosza Hubi, z GitHuba osobno",
+                       description="Przenosi repozytorium z katalogu roboczego do kosza Hubi; cofa to --undo. Hubi nigdy nie opróżnia kosza. "
+                                   "Na GitHubie nic nie zmienia bez --github, a i wtedy trzeba przepisać nazwę repo.")
+    c.add_argument("name", metavar="NAZWA", nargs="?", help="nazwa katalogu; z --github także WŁAŚCICIEL/NAZWA, gdy repo nie ma na dysku")
+    act = c.add_mutually_exclusive_group()
+    act.add_argument("--github", action="store_true", help="skasuj też z GitHuba (tego możesz nie cofnąć)")
+    act.add_argument("--undo", action="store_true", help="przywróć z kosza repo skasowane jako ostatnie pod tą nazwą")
+    act.add_argument("--list", action="store_true", help="pokaż kosz")
     c = sub.add_parser("update", help="wgraj najnowsze Hubi z GitHuba; sesje wracają same",
                        description="Pobiera najnowszą wersję z GitHuba, zatrzymuje sesje na chwilę, wgrywa ją i uruchamia każdą sesję w jej rozmowie. "
                                    "Gdy któraś sesja pracuje, nic nie zatrzymuje. Nieudane wgranie samo przywraca poprzednią wersję.",
@@ -179,6 +188,57 @@ def parser():
     clone = g.add_parser("clone", help="sklonuj repozytorium do katalogu roboczego")
     clone.add_argument("repo", help="nazwa repozytorium na GitHubie")
     return p
+
+
+def typed(question):
+    try:
+        return input(question).strip()
+    except EOFError:
+        return ""
+
+
+def delete(app, args):
+    from .github import GitHub
+    from .trash import Trash
+    trash = Trash(app)
+    if args.list:
+        for name, when, path in trash.list():
+            print(f"{when}  {name}  {path}")
+        return 0
+    if not args.name:
+        raise HubiError("Give a repository name, --list or --undo")
+    if args.undo:
+        print(f"Przywrócono: {trash.undo(args.name)}")
+        return 0
+    if not sys.stdin.isatty():                       # an agent or a script never deletes a repository by itself
+        raise HubiError("Deleting needs a person at a terminal")
+    remote = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+", args.name, re.ASCII) if args.github else None
+    if remote:
+        name = args.name
+    else:
+        ref = app.git.resolve(args.name)
+        only = trash.check(ref)
+        if only:
+            print("Tylko na tym komputerze: "+", ".join(only))
+        if typed(f"Przenieść {ref.path} do kosza Hubi? Wpisz tak: ").lower() != "tak":
+            print("Anulowano")
+            return 1
+        trash.put(ref)
+        short = os.path.basename(ref.path)
+        print(f"W koszu. Cofnięcie: hubi delete --undo {short}")
+        name = ref.origin.removeprefix("github.com/")
+        if not args.github:
+            if name:
+                print(f"Na GitHubie zostaje {name}; skasujesz je przez: hubi delete {name} --github")
+            return 0
+        if not name:
+            print("To repo nie ma adresu na GitHubie, więc tam nie ma czego kasować")
+            return 0
+    gh = GitHub(app)
+    name = gh.deletable(name)
+    gh.delete(name, typed(f"Skasować {name} z GitHuba? Tego możesz nie cofnąć. Przepisz {name}: "))
+    print(f"Skasowano na GitHubie: {name}")
+    return 0
 
 
 def restore_line(app):
@@ -367,6 +427,8 @@ def execute(args):
     elif args.command == "new":
         from .github import GitHub
         print(GitHub(app).create(args.name, private=not args.public).path)
+    elif args.command == "delete":
+        return delete(app, args)
     elif args.command == "github":
         from .github import GitHub
         gh = GitHub(app)

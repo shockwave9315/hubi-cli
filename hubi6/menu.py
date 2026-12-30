@@ -24,6 +24,7 @@ from .github import GitHub
 from .guard import (PAUSED, THRESHOLDS, WEEKLY, Guard, Setup, canonical, report, summary, threshold, thresholds_note,
                     thresholds_text)
 from .i18n import DEFAULT_INSTANCE, HEALTH_PL, KIND_PL, RUNTIME_PL, STATE_PL, age, instance_of, name_pl, place, pl, plural
+from .trash import Trash
 from .tui import Input, terminal
 
 PAGE = 9
@@ -35,6 +36,7 @@ KINDS = {"l": "claude", "c": "codex", "t": "terminal"}
 HOME_KEY = "h"            # the home workspace: a shell or an agent outside any repository
 GUARD_KEY = "s"           # the Codex limit guard (strażnik)
 NEW_KEY = "n"             # a new repository
+DELETE_KEY = "k"          # a repository into the trash, on its own screen
 UPDATE_KEY = "u"          # the newest Hubi from GitHub
 RELOAD = 97               # the loop ended because Hubi was replaced: start the new one
 HOME_NOTE = "bez repo"
@@ -573,9 +575,10 @@ def frame_repo(view, ui, width, height, glyphs):
     body = [[(" Sesje w katalogu domowym:" if home else " Sesje w tym repo:", "section")]] if items else []
     body += [workload_row(n, item, width, glyphs, frame=view.frame) for n, item in enumerate(items[:PAGE], 1)]
     hints = [("l", "Claude"), ("c", "Codex"), ("t", "terminal"), ("n", "nazwa sesji"), ("r", "nowa/wznów"),
-             ("s", "status Gita"), ("0", "wróć")]
+             ("s", "status Gita"), (DELETE_KEY, "kasuj repo"), ("0", "wróć")]
     if home:
         hints.remove(("s", "status Gita"))
+        hints.remove((DELETE_KEY, "kasuj repo"))
     if items:
         hints.insert(0, ("1-9", "wejdź"))
     bottom = [rule(width, glyphs)]+flow(hints, width)+message_lines(ui, width)
@@ -662,6 +665,7 @@ HELP = (
     ("i", "szczegóły: podgląd, dołączenie, przejęcie, naprawa"),
     ("r", "widok repozytorium i status Gita"),
     (NEW_KEY, "nowe repo: na GitHubie i w katalogu roboczym"),
+    (DELETE_KEY, "w widoku repo: skasuj je do kosza; z GitHuba tylko po przepisaniu nazwy"),
     ("g", "repozytoria na GitHubie, klonowanie"),
     (UPDATE_KEY, "wgraj najnowsze Hubi z GitHuba, sesje wracają same"),
     (GUARD_KEY, "strażnik limitu Codexa: stan, log, CP, Codex i kontakt, progi, wersja"),
@@ -1152,6 +1156,34 @@ class Menu:
         self.open_repo(ref)
         self.say(f"Utworzono {'prywatne' if private else 'publiczne'} repo {owner}/{name}", "ok")
 
+    def delete_repo(self, ref):
+        """Into the trash with one q; from GitHub, which may be final, only by typing the whole name."""
+        trash, name = Trash(self.app), os.path.basename(ref.path)
+        with self.busy("Sprawdzam, czego nie ma na GitHubie"+self.glyphs.more):
+            only = trash.check(ref)
+        if not self.confirm(f"Przenieść {name} do kosza Hubi?"+(" UWAGA, tylko tutaj: "+", ".join(only)+"." if only else "")):
+            return self.say("Anulowano", "muted")
+        trash.put(ref)
+        self.ui.screen, self.ui.repo, self.ui.git, self.ui.cursor = "main", None, "", -1
+        done = f"{name} jest w koszu; cofnięcie: hubi delete --undo {name}"
+        if not ref.origin:
+            return self.say(done, "ok")
+        try:
+            with self.busy("Sprawdzam repo na GitHubie"+self.glyphs.more):
+                full = self.github.deletable(ref.origin.removeprefix("github.com/"))
+            self.refresh()
+            self.say(done, "ok")
+            self.draw()
+            typed = self.ask_line(f"Skasować też z GitHuba, może na zawsze? Przepisz {full} (Enter = zostaw): ", destructive=True)
+            if not (typed or "").strip():
+                return self.say(done+". Na GitHubie zostaje.", "ok")
+            with self.busy(f"Kasuję {full} na GitHubie"+self.glyphs.more):
+                self.github.delete(full, typed)
+        except HubiError as e:
+            return self.say(f"{done}. GitHub: {pl(e)}", "warn")
+        self.catalogue = None
+        self.say(f"{done}. Na GitHubie skasowane.", "ok")
+
     def upgrade(self):
         """The newest Hubi, on the normal screen; afterwards this menu is the new one too."""
         if not self.confirm("Wgrać najnowsze Hubi? Sesje staną na chwilę i wrócą same."):
@@ -1307,6 +1339,8 @@ class Menu:
                 return self.say("Katalog domowy nie jest repozytorium Git", "muted")
             ui.git = self.app.git.summary(ui.repo)
             self.say("Status Gita odświeżony", "ok")
+        elif key == DELETE_KEY and not ui.repo.plain:
+            self.delete_repo(ui.repo)
         else:
             return False
 
