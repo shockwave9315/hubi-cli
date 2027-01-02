@@ -469,16 +469,16 @@ tej sprzed `/clear`. Kopia z `/fork` nic nie zapisuje.
 
 Hubi pamięta, które sesje mają działać: każdy start (z menu, `hubi claude …`,
 `hubi start …`) dopisuje sesję do listy, a `hubi stop` i zatrzymanie w menu ją
-usuwają. Sesja zamknięta czysto od środka (agent przez `/exit` z kodem 0,
-terminal przez `exit`) też z niej wypada, gdy Hubi to zobaczy (menu,
-`hubi list`, wznowienie). Sesja, która padła albo została ubita, zostaje i
-wraca. Podczas wyłączania hosta lista się nie zmienia, choć systemd kończy
-wtedy wszystkie sesje.
+usuwają. Tmux zapisuje czyste zakończenie także wtedy, gdy menu jest zamknięte.
+Dotyczy to agenta, który po `/exit` zwrócił kod 0, oraz terminala zamkniętego
+przez `exit`. Sesja, która padła albo została ubita, zostaje na liście i wraca.
+Podczas wyłączania hosta automatyczne usuwanie wpisów jest wstrzymane, ponieważ
+systemd kończy wtedy wszystkie sesje.
 
-Po restarcie hosta usługa `hubi6-restore` (po serwerze tmux Hubi) uruchamia
-każdą sesję z listy, która nie działa: Claude i Codex w ich własnej rozmowie,
-terminal od nowa. Sesji, które już działają, nie rusza, więc wznowienie można
-też wywołać ręcznie w każdej chwili.
+Przy starcie menedżera systemd użytkownika, np. po restarcie hosta lub całego
+kontenera LXC, usługa `hubi6-restore` czeka na serwer tmux Hubi i uruchamia
+brakujące sesje z listy. Claude i Codex wracają do swoich rozmów, a terminal
+zaczyna od nowa. Wznowienie można też wywołać ręcznie w każdej chwili.
 
 ```bash
 hubi restore on      # włącz po restarcie hosta
@@ -492,9 +492,9 @@ więc sesje dostają Twój pełny PATH z `~/.profile` z chwili restartu, także 
 zmianie wersji node albo Codexa. `hubi restore on` sprawdza, że w tym PATH są
 Hubi i agenci, których używasz; bez tego odmawia. Wystarczy sam Claude albo
 sam Codex. Wznowione sesje wstają bezczynne: nic do nich nie jest
-wysyłane, więc nie zużywają limitu, dopóki ktoś nie da im pracy. Usługa działa
-raz na start hosta, więc sesja, która się nie podnosi, nie jest wznawiana w
-kółko.
+wysyłane, więc nie zużywają limitu, dopóki ktoś nie da im pracy. Przy starcie
+menedżera systemd użytkownika usługa robi jedną próbę wznowienia. Po restarcie
+samej usługi tmuksa można wywołać próbę przez `hubi restore now`.
 
 `hubi list` pokazuje w ostatnim wierszu, czy sesje wrócą same. Sesja, której
 katalogu już nie ma, wypada z listy z komunikatem w dzienniku usługi

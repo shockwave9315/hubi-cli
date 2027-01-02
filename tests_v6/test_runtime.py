@@ -17,8 +17,9 @@ import time
 import unittest
 from unittest.mock import patch
 
+from hubi6 import autostart
 from hubi6.config import Config
-from hubi6.core.model import HubiError, RepoHealth, State
+from hubi6.core.model import HubiError, RepoHealth, State, key_id
 from hubi6.doctor import doctor
 from hubi6.services import App
 from tests_v6.support import LAB, bootstrap, repo
@@ -417,6 +418,93 @@ while True:time.sleep(.1)
         wait_for(lambda: self.app.snapshot().runtime_health == "OK" and self.app.snapshot().server_pid != old)
         self.assertEqual(self.app.find(r.id).state, State.ORPHANED)
         self.app.stop(r.id)
+
+    def test_detached_exit_is_saved_before_the_tmux_server_restarts(self):
+        closed = self.start("terminal", "closed")
+        killed = self.start("terminal", "killed")
+        self.app.send("terminal", str(self.path), "closed", "exit 0")
+        self.app.send("terminal", str(self.path), "killed", "kill -KILL $$")
+        wait_for(lambda: self.app.find(killed.id).state == State.EXITED)
+        wait_for(lambda: closed.key not in autostart.load(self.app.c))
+        self.assertIn(killed.key, autostart.load(self.app.c))
+        self.assertEqual(self.app.find(closed.id).state, State.EXITED)
+
+        old_pid = self.app.runtime_snapshot().server_pid
+        self.app.tmux.command("kill-server")
+        wait_for(lambda: self.app.runtime_snapshot().runtime_health == "OK"
+                 and self.app.runtime_snapshot().server_pid != old_pid)
+        started, failed = autostart.restore(self.app, pause=0, say=lambda _: None)
+        self.assertEqual(failed, [])
+        self.assertEqual([self.app.find(ident).record.instance for ident in started], ["killed"])
+
+    def test_explicit_stop_wins_against_a_pending_restore(self):
+        closed = self.start("terminal", "closed")
+        # A restore had read the entry, but stop took the lifecycle lock first.
+        self.app.stop(closed.id)
+        self.assertNotIn(closed.key, autostart.load(self.app.c))
+        r = self.app.start("terminal", str(self.path), "closed", restoring=True)
+        self.assertIsNone(r)
+        self.assertFalse(self.app.runtime_snapshot().workloads)
+
+    def test_explicit_stop_works_when_the_wanted_list_cannot_be_saved(self):
+        closed = self.start("terminal", "closed")
+        try:
+            with patch("hubi6.autostart._save", side_effect=OSError("test: no space left")), self.assertLogs("hubi6"):
+                self.app.stop(closed.id)
+            self.assertFalse(self.app.runtime_snapshot().workloads)
+            self.assertIn(closed.key, autostart.load(self.app.c))
+        finally:
+            autostart.forget(self.app, [closed.key], stopping=lambda: False)
+
+    def test_restore_confirms_a_running_session_after_an_interrupted_start(self):
+        r = self.start("terminal", "interrupted")
+        incomplete = replace(r, phase="launching")
+        self.app.store.save(incomplete)
+        self.app.tmux.metadata(incomplete)
+        autostart._save(self.app.c, {r.key: {"kind": "terminal", "repo": str(self.path), "instance": r.instance}})
+        self.assertEqual(self.app.find(r.id).state, State.RUNNING)
+        self.assertEqual(autostart.restore(self.app, pause=0, say=lambda _: None), ([r.id], []))
+        self.assertEqual(self.app.find(r.id).record.phase, "running")
+        self.app.send("terminal", str(self.path), r.instance, "exit 0")
+        wait_for(lambda: r.key not in autostart.load(self.app.c))
+
+    def test_pane_exit_uses_the_configured_state_directory(self):
+        state = Path.home()/"state with # and \"quotes\" and $"
+        self.addCleanup(shutil.rmtree, state, ignore_errors=True)
+        with patch.dict(os.environ, {"XDG_STATE_HOME": str(state)}):
+            self.app = App(Config.load())
+            r = self.start("terminal", "closed")
+            self.app.send("terminal", str(self.path), "closed", "exit 0")
+            wait_for(lambda: r.key not in autostart.load(self.app.c))
+
+    def test_pane_exit_keeps_a_session_with_live_background_processes(self):
+        r = self.start("terminal", "background")
+        self.app.send("terminal", str(self.path), "background", "sleep 30 </dev/null >/dev/null 2>&1 & disown; exit 0")
+        wait_for(lambda: self.app.find(r.id).state == State.ORPHANED)
+        time.sleep(.5)
+        self.assertIn(r.key, autostart.load(self.app.c))
+
+    def test_failed_terminal_start_keeps_an_old_wanted_entry(self):
+        broken = self.path/"missing-interpreter"
+        instant = self.path/"immediate-exit"
+        orphaned = self.path/"early-exit"
+        broken.write_text("#!/nonexistent-hubi-test-interpreter\n")
+        instant.write_text("#!/bin/sh\nexit 7\n")
+        orphaned.write_text("#!/bin/bash\nsleep 1 </dev/null >/dev/null 2>&1 &\ndisown\nexit 1\n")
+        for program in (broken, instant, orphaned):
+            with self.subTest(program=program.name):
+                program.chmod(0o700)
+                key = key_id("terminal", str(self.path), program.name)
+                entry = {"kind": "terminal", "repo": str(self.path), "instance": program.name}
+                autostart._save(self.app.c, {key: entry})
+                with patch.dict(self.app.c.agents, terminal=[str(program)]):
+                    self.assertEqual(autostart.restore(self.app, pause=0, say=lambda _: None), ([], [key]))
+                wait_for(lambda: any(w.state == State.EXITED for w in self.app.runtime_snapshot().workloads))
+                snapshot = self.app.runtime_snapshot()
+                self.assertEqual([w.state for w in snapshot.workloads], [State.EXITED])
+                autostart.prune(self.app, snapshot)
+                self.assertEqual(autostart.load(self.app.c), {key: entry})
+                self.app.stop(snapshot.workloads[0].record.id)
 
     def test_runtime_namespace_F4(self):
         r = self.start()

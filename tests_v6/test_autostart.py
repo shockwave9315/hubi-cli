@@ -22,13 +22,14 @@ class FakeConfig:
 
 
 def record(kind, repo, instance):
-    return SimpleNamespace(kind=kind, repo=SimpleNamespace(path=str(repo)), instance=instance, key=key_id(kind, str(repo), instance))
+    return SimpleNamespace(kind=kind, repo=SimpleNamespace(path=str(repo)), instance=instance,
+                           key=key_id(kind, str(repo), instance), generation="a"*16, phase="running")
 
 
 class FakeApp:
     def __init__(self, base):
         self.c = FakeConfig(base)
-        self.store = SimpleNamespace(lock=lambda key: contextlib.nullcontext())
+        self.store = SimpleNamespace(lock=lambda key: contextlib.nullcontext(), path=lambda r: r, load=lambda r: r)
         self.workloads, self.started, self.fail, self.down = [], [], set(), 0
 
     def runtime_snapshot(self):
@@ -49,7 +50,9 @@ class FakeApp:
                 out[w.record.id] = status
         return out
 
-    def start(self, kind, repo, instance, resume=False):
+    def start(self, kind, repo, instance, resume=False, *, restoring=False):
+        if restoring and key_id(kind, repo, instance) not in autostart.load(self.c):
+            return None
         if instance in self.fail:
             raise HubiError("Agent executable unavailable: x")
         self.started.append((kind, repo, instance, resume))
@@ -95,6 +98,13 @@ class Wanted(WantedBase):
         self.assertEqual(sorted((k, i, res) for k, _, i, res in self.app.started),
                          [("claude", "master", True), ("codex", "primary", True), ("terminal", "primary", False)])
 
+    def test_an_entry_from_before_generations_can_still_be_restored(self):
+        r = self.add("terminal", "old")
+        entries = autostart.load(self.app.c)
+        del entries[r.key]["generation"]
+        autostart._save(self.app.c, entries)
+        self.assertEqual(autostart.restore(self.app, pause=0, say=lambda _: None), (["id-old"], []))
+
     def test_running_sessions_are_left_alone(self):
         a = self.add("claude", "master")
         self.add("claude", "1")
@@ -123,8 +133,25 @@ class Wanted(WantedBase):
     def test_nothing_is_dropped_while_the_host_shuts_down(self):
         a = self.add("claude", "a")
         autostart.prune(self.app, SimpleNamespace(workloads=[self.exited(a, 0)]), stopping=lambda: True)
-        autostart.forget(self.app, [a.key], stopping=lambda: True)         # also stop -> forget (reap_clean_exit)
+        autostart.forget(self.app, [a.key], stopping=lambda: True)
         self.assertEqual(set(autostart.load(self.app.c)), {a.key})
+
+    def test_a_delayed_exit_keeps_the_new_generation(self):
+        old = self.add("terminal", "work")
+        new = record("terminal", self.repo, "work")
+        new.generation = "b"*16
+        autostart.want(self.app, new)
+        autostart.prune(self.app, SimpleNamespace(workloads=[self.exited(old, 0)]), stopping=lambda: False)
+        self.assertEqual(autostart.load(self.app.c)[old.key]["generation"], new.generation)
+
+    def test_prune_checks_the_receipt_after_a_start_fails(self):
+        r = self.add("terminal", "old")
+        entry = autostart.load(self.app.c)[r.key]
+        del entry["generation"]
+        autostart._save(self.app.c, {r.key: entry})
+        self.app.store.load = lambda r: SimpleNamespace(phase="launching")
+        autostart.prune(self.app, SimpleNamespace(workloads=[self.exited(r, 1)]), stopping=lambda: False)
+        self.assertEqual(autostart.load(self.app.c), {r.key: entry})
 
     def test_shutdown_is_read_from_system_and_user_manager(self):
         answers = {("systemctl", "is-system-running"): "running", ("systemctl", "--user", "is-system-running"): "stopping"}
@@ -132,15 +159,19 @@ class Wanted(WantedBase):
         self.assertTrue(autostart.shutting_down(run))
         answers[("systemctl", "--user", "is-system-running")] = "degraded"
         self.assertFalse(autostart.shutting_down(run))
+        answers[("systemctl", "--user", "is-system-running")] = "unknown"
+        self.assertTrue(autostart.shutting_down(run))
+        with mock.patch.object(autostart.subprocess, "run", side_effect=OSError("No bus")) as unavailable:
+            self.assertTrue(autostart.shutting_down(unavailable))
 
     def test_one_broken_session_never_stops_the_others(self):
         self.add("claude", "a")
         self.add("claude", "b")
         start = self.app.start
-        def flaky(kind, repo, instance, resume=False):
+        def flaky(kind, repo, instance, resume=False, **kw):
             if instance == "a":
                 raise OSError(28, "No space left on device")
-            return start(kind, repo, instance, resume)
+            return start(kind, repo, instance, resume, **kw)
         self.app.start = flaky
         started, failed = autostart.restore(self.app, pause=0, say=lambda _: None, stopping=lambda: False)
         self.assertEqual((len(started), len(failed)), (1, 1))
@@ -299,6 +330,10 @@ class Unit(unittest.TestCase):
     def fake_run(self, argv, check=False):
         self.calls.append(argv)
 
+    def is_enabled(self, state="enabled"):
+        run = mock.Mock(return_value=SimpleNamespace(stdout=state+"\n", returncode=int(state == "disabled")))
+        return autostart.enabled(self.app.c, run=run)
+
     def test_unit_starts_after_the_runtime_with_the_owners_path_only_at_boot(self):
         autostart.switch(self.app, True, run=self.fake_run, path=str(self.bin))
         text = autostart.unit_path(self.app.c).read_text()
@@ -307,7 +342,9 @@ class Unit(unittest.TestCase):
             self.assertIn(line, text)
         self.assertIn(["systemctl", "--user", "enable", "hubi6-restore.service"], self.calls)
         self.assertFalse(any("--now" in c for c in self.calls))           # enabling never starts sessions now
-        self.assertTrue(autostart.enabled(self.app.c))
+        self.assertTrue(self.is_enabled())
+        self.assertFalse(self.is_enabled("disabled"))
+        self.assertFalse(self.is_enabled("enabled-runtime"))
         autostart.switch(self.app, False, run=self.fake_run)
         self.assertFalse(autostart.enabled(self.app.c))
 
@@ -336,7 +373,7 @@ class Unit(unittest.TestCase):
         (self.bin/"codex").unlink()
         with mock.patch.dict("os.environ", PATH=str(self.bin)):
             autostart.switch(self.app, True, run=self.fake_run, path=str(self.bin))
-            self.assertTrue(autostart.enabled(self.app.c))
+            self.assertTrue(self.is_enabled())
             autostart.switch(self.app, False, run=self.fake_run)
             with mock.patch.object(autostart, "load", return_value={"k": {"kind": "codex"}}):
                 with self.assertRaisesRegex(HubiError, "login shell PATH: codex"):

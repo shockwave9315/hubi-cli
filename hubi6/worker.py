@@ -1,13 +1,15 @@
 """Internal pane entrypoint. No shell evaluation and no secret argv."""
+import contextlib
 import os
 from pathlib import Path
 import sys
+import time
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hubi6.config import worker_config
-from hubi6.core.model import HubiError, RepoHealth, display_name, phase_transition
+from hubi6.core.model import HubiError, RepoHealth, State, display_name
 from hubi6.adapters.git import health
 from hubi6.adapters.process import Runner
 from hubi6.adapters.systemd import Systemd
@@ -22,8 +24,41 @@ def session_umask(payload):
     return value
 
 
+def remember_pane_exit(c, r):
+    from hubi6 import autostart
+    from hubi6.services import App
+
+    app = App(c)
+    with app.store.lock(r.key):
+        deadline = time.monotonic()+.3
+        while True:
+            snapshot = app.runtime_snapshot()
+            workload = next((w for w in snapshot.workloads if w.record.id == r.id), None)
+            if workload is None:
+                return
+            if autostart.clean_exit(workload):
+                autostart.forget(app, [r.key], generations={r.key: r.generation}, include_legacy=False)
+                return
+            # tmux can report the exit before systemd has collected the empty scope.
+            if workload.record.phase != "running" or workload.state != State.ORPHANED or time.monotonic() >= deadline:
+                return
+            time.sleep(.025)
+
+
 def main():
-    mode, record_path, payload_path = sys.argv[1:]
+    mode, record_path, payload_path, *exit_info = sys.argv[1:]
+    if mode == "pane-exit":
+        from hubi6 import autostart
+
+        status, signal = exit_info
+        if not status or signal:
+            return 0
+        # A concurrent stop may already have removed this receipt and its entry.
+        with contextlib.suppress(FileNotFoundError):
+            c, r = worker_config(record_path, payload_path)
+            if autostart.clean_status(r.kind, int(status), signal):
+                remember_pane_exit(c, r)
+        return 0
     # The journal's explicit canonical path supplies state location. Validate
     # its owned/private layout and recompute runtime identity independently.
     c, r = worker_config(record_path, payload_path)
@@ -63,7 +98,8 @@ def main():
         os.fchdir(fd)
     finally:
         os.close(fd)
-    r.invocation, r.phase = unit.invocation, phase_transition(r.phase, "ready")
+    # The launcher confirms the process survived exec before recording it as running.
+    r.invocation = unit.invocation
     store.save(r)
     env = {"HOME": str(c.home), "USER": c.user, "LOGNAME": c.user, "LANG": "C.UTF-8", "TERM": "screen-256color",
            "XDG_RUNTIME_DIR": str(c.runtime_base), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={c.runtime_base}/bus"}

@@ -3,10 +3,9 @@
 Hubi keeps the list of sessions that should run (state_base/wanted.json): a
 start adds one, `hubi stop` removes it, and a session whose agent ended cleanly
 by itself (/exit: an agent with status 0, a terminal with any status, never a
-signal) is dropped when Hubi sees it. A crashed or killed session stays and
-comes back. Nothing is dropped while the host or the user manager is shutting
-down: systemd ends every session then, and an open menu would otherwise empty
-the list just before the restart. After a restart a
+signal) is dropped by the tmux pane exit hook. A crashed or killed session stays
+and comes back. Clean-exit detection is suspended while the host or the user
+manager is shutting down because systemd ends every session then. After a restart a
 user unit (hubi6-restore.service, after the tmux runtime) starts every listed
 session that is not running, each back in its own conversation (Claude and
 Codex resume; a terminal starts anew).
@@ -25,7 +24,7 @@ import subprocess
 import time
 
 from . import restore_wait
-from .core.model import HubiError, State, key_id
+from .core.model import HEX16, HubiError, State, key_id
 
 UNIT = "hubi6-restore"
 LIVE = (State.RUNNING, State.ATTACHED)
@@ -40,7 +39,7 @@ def _lock(app):
 
 
 def load(c):
-    """{key: {"kind", "repo", "instance"}}; an unreadable file is an empty list."""
+    """Load wanted sessions and their optional generations."""
     try:
         data = json.loads(path(c).read_text())
     except (OSError, ValueError):
@@ -51,7 +50,11 @@ def load(c):
     for key, e in data.items():
         if (isinstance(e, dict) and isinstance(e.get("kind"), str) and isinstance(e.get("repo"), str)
                 and isinstance(e.get("instance"), str)):
-            out[key] = {"kind": e["kind"], "repo": e["repo"], "instance": e["instance"]}
+            entry = {"kind": e["kind"], "repo": e["repo"], "instance": e["instance"]}
+            generation = e.get("generation")
+            if isinstance(generation, str) and HEX16.fullmatch(generation):
+                entry["generation"] = generation
+            out[key] = entry
     return out
 
 
@@ -65,50 +68,63 @@ def want(app, record):
     """A session was started: bring it back after a restart."""
     with _lock(app):
         data = load(app.c)
-        entry = {"kind": record.kind, "repo": record.repo.path, "instance": record.instance}
+        entry = {"kind": record.kind, "repo": record.repo.path, "instance": record.instance,
+                 "generation": record.generation}
         if data.get(record.key) != entry:
             data[record.key] = entry
             _save(app.c, data)
 
 
 def shutting_down(run=subprocess.run):
-    """Whether the system or this user's manager is stopping (a restart or shutdown under way)."""
+    """Keep wanted entries if either manager is stopping or its state is unknown."""
     for argv in (["systemctl", "is-system-running"], ["systemctl", "--user", "is-system-running"]):
         try:
             done = run(argv, capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.TimeoutExpired):
-            continue
-        if done.stdout.strip() == "stopping":
+            return True
+        if done.stdout.strip() not in ("initializing", "starting", "running", "degraded", "maintenance"):
             return True
     return False
 
 
 def clean_exit(w):
     """The rule of reap_clean_exit: the owner's own way out, not a crash or a kill."""
-    if w.state != State.EXITED:
+    if w.state != State.EXITED or w.record.phase != "running":
         return False
     s = w.session
-    if s is None or s.exit_status is None or s.exit_signal:
-        return False
-    return w.record.kind == "terminal" or s.exit_status == 0
+    return s is not None and clean_status(w.record.kind, s.exit_status, s.exit_signal)
 
 
-def forget(app, keys, *, stopping=shutting_down):
-    """Drop sessions from the list; never while the host is shutting down."""
+def clean_status(kind, status, signal):
+    return status is not None and not signal and (kind == "terminal" or status == 0)
+
+
+def forget(app, keys, *, generations=None, include_legacy=True, stopping=shutting_down):
+    """Drop entries, checking generations for observed exits."""
     keys = set(keys)
     if not keys & set(load(app.c)) or stopping():
         return
     with _lock(app):
         data = load(app.c)
-        if keys & set(data):
-            _save(app.c, {k: v for k, v in data.items() if k not in keys})
+        remove = keys & data.keys()
+        if generations is not None:
+            remove = {k for k in remove if data[k].get("generation") == generations[k]
+                      or (include_legacy and "generation" not in data[k])}
+        if remove:
+            _save(app.c, {k: v for k, v in data.items() if k not in remove})
 
 
 def prune(app, snapshot, *, stopping=shutting_down):
     """Drop sessions whose agent ended cleanly by itself; the owner closed them."""
-    ended = [w.record.key for w in snapshot.workloads if clean_exit(w)]
-    if ended:
-        forget(app, ended, stopping=stopping)
+    pending = load(app.c)
+    for w in snapshot.workloads:
+        r = w.record
+        if r.key not in pending or not clean_exit(w):
+            continue
+        # A concurrent start can still be recording a startup failure.
+        with contextlib.suppress(HubiError, OSError, ValueError), app.store.lock(r.key):
+            if app.store.load(app.store.path(r)).phase == "running":
+                forget(app, [r.key], generations={r.key: r.generation}, stopping=stopping)
 
 
 def runtime(app, wait, sleep):
@@ -160,21 +176,23 @@ def restore(app, *, wait=60, pause=1.0, sleep=time.sleep, say=line, stopping=shu
 
 
 def start_missing(app, snapshot, wanted, started, failed, pause, sleep, say, stopping):
-    states = {w.record.key: w.state for w in snapshot.workloads}
+    live = {w.record.key for w in snapshot.workloads if w.state in LIVE and w.record.phase == "running"}
     for key, e in load(app.c).items():
         if not wanted(e["kind"]):
             continue
         label = f"{e['kind']} {e['repo']} {e['instance']}"
         if key != key_id(e["kind"], e["repo"], e["instance"]):
             continue                              # not written by Hubi; never acted on
-        if states.get(key) in LIVE:
+        if key in live:
             continue
         if not Path(e["repo"]).is_dir():
             say(f"pomijam {label}: katalogu już nie ma; usunięta z listy")
             forget(app, [key], stopping=stopping)
             continue
         try:
-            r = app.start(e["kind"], e["repo"], e["instance"], resume=e["kind"] != "terminal")
+            r = app.start(e["kind"], e["repo"], e["instance"], resume=e["kind"] != "terminal", restoring=True)
+            if r is None:                         # an explicit stop won the lifecycle lock
+                continue
             started.append(r.id)
             say(f"wznowiono {label}: {r.id}")
         except Exception as err:  # noqa: BLE001 - one session never stops the others
@@ -237,8 +255,15 @@ def unit_path(c):
     return c.home/".config/systemd/user"/f"{UNIT}.service"
 
 
-def enabled(c):
-    return unit_path(c).is_file()
+def enabled(c, run=subprocess.run):
+    if not unit_path(c).is_file():
+        return False
+    try:
+        result = run(["systemctl", "--user", "is-enabled", f"{UNIT}.service"],
+                     capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "enabled"
 
 
 def login_path(c, run=subprocess.run):
