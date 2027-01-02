@@ -242,16 +242,31 @@ class App:
         """A progress note while a command waits (the menu shows its own)."""
         print(text, file=sys.stderr, flush=True)
 
-    def start(self, kind, repo, instance="primary", resume=False, *, update_lock=True):
+    def start(self, kind, repo, instance="primary", resume=False, *, update_lock=True, restoring=False):
         """update_lock=False: only for the update itself, which holds that lock."""
         if kind == "codex" and update_lock:
             # A Codex update replaces the program Codex runs from; a start waits
             # for it instead of failing with a missing program (codex_update).
             from .codex_update import WAIT_NOTICE, start_lock
             with start_lock(self.c, on_wait=lambda: self.notice(WAIT_NOTICE)):
-                r = self._start(kind, repo, instance, resume)
-        else:
-            r = self._start(kind, repo, instance, resume)
+                return self._start(kind, repo, instance, resume, restoring=restoring)
+        return self._start(kind, repo, instance, resume, restoring=restoring)
+
+    def _started(self, r, conversation=None):
+        if r.phase == "launching":
+            # The worker journals scope ownership just before exec.
+            settle = time.monotonic()+.075
+            while True:
+                if self.find(r.id, health_check=False).state not in (State.RUNNING, State.ATTACHED):
+                    raise HubiError(f"Workload failed or EXITED during startup; inspect/stop {r.id}")
+                if time.monotonic() >= settle:
+                    break
+                time.sleep(.01)
+            if conversation:
+                self.store.bind_conversation(r, conversation)
+            r.phase = phase_transition(r.phase, "ready")
+            self.store.save(r)
+            self.tmux.metadata(r)
         # Back after a host restart; a broken list never fails a start.
         try:
             autostart.want(self, r)
@@ -259,7 +274,7 @@ class App:
             logging.getLogger("hubi6").warning("restore list not updated: %s", e)
         return r
 
-    def _start(self, kind, repo, instance="primary", resume=False):
+    def _start(self, kind, repo, instance="primary", resume=False, *, restoring=False):
         if repo is None and kind != "terminal":
             # Only a plain shell may default to the home workspace; an agent there
             # acts on the whole home directory, so it needs an explicit ~.
@@ -285,6 +300,8 @@ class App:
             name = session_name(ref.path, display_name(instance), self.c.home)
             name_lock = self.store.lock(hashlib.sha256(("claude-name:"+name).encode()).hexdigest()[:20])
         with self.store.lock(workspace_lock), name_lock, self.store.lock(key):
+            if restoring and key not in autostart.load(self.c):
+                return None
             s = self.preflight()
             for w in s.workloads:
                 old = w.record
@@ -296,8 +313,8 @@ class App:
             for w in same:
                 if health(w.record.repo) == RepoHealth.REPLACED:
                     raise HubiError("Previous checkout still has a workload; stop it by ID")
-                if w.state in (State.RUNNING, State.ATTACHED):
-                    return w.record
+                if w.state in (State.RUNNING, State.ATTACHED) and (w.record.phase != "launching" or w.record.invocation):
+                    return self._started(w.record)
                 if w.state == State.EXITED:
                     raise HubiError(f"Workload EXITED: {w.record.id}; stop/reconcile it before creating a new generation")
                 if w.state == State.ORPHANED:
@@ -308,9 +325,9 @@ class App:
                     limit = time.monotonic()+max(0, 5-(time.time()-w.record.created))
                     while time.monotonic() < limit:
                         updated = self.find(w.record.id, health_check=False)
-                        if updated.state in (State.RUNNING, State.ATTACHED):
-                            return updated.record
-                        if updated.unit and updated.unit.live:
+                        if updated.state in (State.RUNNING, State.ATTACHED) and updated.record.invocation:
+                            return self._started(updated.record)
+                        if updated.unit and updated.unit.live and updated.state not in (State.RUNNING, State.ATTACHED):
                             raise HubiError("Start in progress; retry shortly")
                         if updated.session and updated.session.dead:
                             break
@@ -378,19 +395,7 @@ class App:
             while time.monotonic() < end:
                 r = self.store.load(self.store.path(r))
                 if r.invocation:
-                    self.tmux.metadata(r)
-                    # The worker journals scope ownership just before exec.
-                    # Observe that narrow ack/exec race, not later agent health.
-                    settle = time.monotonic()+.075
-                    while True:
-                        if self.find(r.id, health_check=False).state not in (State.RUNNING, State.ATTACHED):
-                            raise HubiError(f"Workload failed or EXITED during startup; inspect/stop {r.id}")
-                        if time.monotonic() >= settle:
-                            break
-                        time.sleep(.01)
-                    if conversation:
-                        self.store.bind_conversation(r, conversation)
-                    return r
+                    return self._started(r, conversation)
                 sessions, known, *_ = self.tmux.inventory()
                 if known and sessions.get(r.session) and sessions[r.session].dead:
                     raise HubiError(f"Workload startup failed; inspect {r.id}")
@@ -603,7 +608,7 @@ class App:
         """Session names in one repository that have a saved conversation, newest first."""
         return [b["instance"] for b in self.store.bindings() if b["kind"] == kind and b["repo"] == path]
 
-    def _stop(self, r, *, expected, repair=False, initial=None):
+    def _stop(self, r, *, expected, repair=False, initial=None, manual=False):
         if expected != r.generation:
             raise HubiError("Workload generation changed; stale confirmation refused")
         initial = initial or self.runtime_snapshot()
@@ -614,6 +619,12 @@ class App:
             self.tmux.enforce()
         elif initial.service and initial.service.active not in ("inactive", "failed"):
             raise HubiError("tmux ownership UNKNOWN; stop refused")
+        if manual:
+            # Persist the user's intent before signalling the scope or deleting its receipt.
+            try:
+                autostart.forget(self, [r.key], stopping=lambda: False)
+            except (OSError, HubiError) as e:
+                logging.getLogger("hubi6").warning("restore list not updated: %s", e)
         atomic_json(self.c.runtime/(r.id+".cancel"), {"generation": r.generation})
         u = self.systemd.unit(r.scope)
         # Worker and systemd-run may still be crossing into the scope. It checks
@@ -658,7 +669,7 @@ class App:
             raise HubiError("Scope reappeared; preserving receipt")
         self.store.remove(r)
 
-    def stop(self, identity, expected=None, repair=False):
+    def stop(self, identity, expected=None, repair=False, *, after_exit=False):
         selected = self.find(identity, health_check=False)
         r = selected.record
         with self.store.lock(r.key):
@@ -696,12 +707,13 @@ class App:
                 self.store.save(receipt)
                 return  # explicit pane repair preserves the verified primary workload
             self.capture_conversations([current])       # the conversation it shows now, before it ends
-            self._stop(current.record, expected=expected or r.generation, repair=repair, initial=snapshot)
-        # Stopped on purpose (or ended cleanly and reaped): not back after a restart.
-        try:
-            autostart.forget(self, [r.key])
-        except (OSError, HubiError) as e:
-            logging.getLogger("hubi6").warning("restore list not updated: %s", e)
+            self._stop(current.record, expected=expected or r.generation, repair=repair, initial=snapshot,
+                       manual=not after_exit)
+            if after_exit:
+                try:
+                    autostart.forget(self, [r.key], generations={r.key: r.generation})
+                except (OSError, HubiError) as e:
+                    logging.getLogger("hubi6").warning("restore list not updated: %s", e)
 
     def reap_clean_exit(self, identity):
         """Remove one generation whose primary process already ended by itself.
@@ -719,12 +731,9 @@ class App:
         except HubiError:
             return None
         s = w.session
-        if (w.state != State.EXITED or s is None or not s.dead or s.attached or s.panes != 1 or
-                s.exit_status is None or s.exit_signal or (w.unit and w.unit.live)):
+        if not autostart.clean_exit(w) or not s.dead or s.attached or s.panes != 1 or (w.unit and w.unit.live):
             return None
-        if s.exit_status != 0 and w.record.kind != "terminal":
-            return None
-        self.stop(w.record.id, expected=w.record.generation)
+        self.stop(w.record.id, expected=w.record.generation, after_exit=True)
         return w
 
     def open(self, kind, repo, instance="primary", resume=False, mode="normal"):

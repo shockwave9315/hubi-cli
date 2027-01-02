@@ -1,5 +1,8 @@
 import os
+from pathlib import Path
 import re
+import shlex
+import sys
 
 from ..core.model import HubiError, Record, Session, display, tmux_format
 from ..i18n import name_pl, place
@@ -162,12 +165,21 @@ class Tmux:
         # without a client, detach-client fails with "no current client", and
         # tmux parks that error in the pane as a view-mode message which then
         # swallows the next client's keystrokes.
+        worker = Path(__file__).resolve().parents[1]/"worker.py"
+        receipt = self.c.records/(record.id+".json")
+        payload = self.c.runtime/(record.id+".payload")
+        exit_command = tmux_format(shlex.join([sys.executable, "-B", str(worker), "pane-exit", str(receipt), str(payload)]))
+        exit_command += " '#{pane_dead_status}' '#{pane_dead_signal}'"
+        # set-hook parses a tmux command, then run-shell expands formats and starts the shell.
+        quoted = exit_command.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
         self.command("set-option", "-t", record.pane, "@hubi6", record.encoded(), ";",
                      "set-option", "-w", "-t", record.pane, "remain-on-exit", "on", ";",
                      "set-option", "-w", "-t", record.pane, "window-size", "latest", ";",
                      "set-option", "-t", record.pane, "@hubi6-label", label(record), ";",
                      "set-option", "-t", record.pane, "status-style", KIND_STYLE.get(record.kind, "default"), ";",
-                     "set-hook", "-p", "-t", record.pane, "pane-died",
+                     "set-hook", "-p", "-t", record.pane, "pane-died[0]",
+                     f'run-shell -t {record.pane} "{quoted}"', ";",
+                     "set-hook", "-p", "-t", record.pane, "pane-died[1]",
                      "if -F '#{session_attached}' 'detach-client -s ="+record.session+"'")
 
     def in_mode(self, pane):

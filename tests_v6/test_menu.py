@@ -506,7 +506,7 @@ class LifecycleUnitTests(unittest.TestCase):
         app = App(Config.load())
         app.stopped = []
         app.find = lambda identity, snapshot=None, health_check=True: found
-        app.stop = lambda identity, expected=None, repair=False: app.stopped.append((identity, expected))
+        app.stop = lambda identity, expected=None, *, after_exit: app.stopped.append((identity, expected))
         return app
 
     def test_reap_rules_per_type_status_and_signal(self):
